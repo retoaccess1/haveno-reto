@@ -162,6 +162,11 @@ public class XmrWalletService extends XmrWalletBase {
         return getMoneroBinsDir() + File.separator + MONERO_WALLET_RPC_NAME;
     }
 
+    /** Stop wallet RPC instances which are still running after shutdown, so they cannot lock wallet files afterwards. */
+    public static void stopRemainingWalletRpcInstances() {
+        MONERO_WALLET_RPC_MANAGER.stopRemainingInstances(MoneroWalletRpcManager.SHUTDOWN_TIMEOUT_MS);
+    }
+
     private final User user;
     private final Preferences preferences;
     private final CoreAccountService accountService;
@@ -894,6 +899,22 @@ public class XmrWalletService extends XmrWalletBase {
                     saveWallet();
                 }
                 return tx;
+            }
+        }
+    }
+
+    public List<MoneroTxWallet> createTxs(MoneroTxConfig txConfig) {
+        synchronized (walletLock) {
+            synchronized (HavenoUtils.getWalletFunctionLock()) {
+                List<MoneroTxWallet> txs = wallet.createTxs(txConfig);
+                if (Boolean.TRUE.equals(txConfig.getRelay())) {
+                    List<MoneroTxWallet> updatedTxs = new ArrayList<>(cachedTxs);
+                    for (MoneroTxWallet tx : txs) updatedTxs.addFirst(tx);
+                    cachedTxs = updatedTxs;
+                    cacheWalletInfo();
+                    saveWallet();
+                }
+                return txs;
             }
         }
     }
@@ -2293,6 +2314,7 @@ public class XmrWalletService extends XmrWalletBase {
         List<String> cmd = new ArrayList<>(Arrays.asList( // modifiable list
                 getMoneroWalletRpcPath(),
                 "--rpc-bind-ip", "127.0.0.1",
+                "--no-initial-sync",
                 "--wallet-dir", walletDir.getAbsolutePath()));
 
         // omit --mainnet flag since it does not exist
@@ -2942,7 +2964,7 @@ public class XmrWalletService extends XmrWalletBase {
         return HavenoUtils.havenoSetup.getWalletInitialized().get();
     }
 
-    public boolean requestConnectionSwitchSynchronous(MoneroRpcConnection sourceConnection) {
+    private boolean requestConnectionSwitchSynchronous(MoneroRpcConnection sourceConnection) {
         return requestConnectionSwitchSynchronous(sourceConnection, false);
     }
 
@@ -2950,15 +2972,13 @@ public class XmrWalletService extends XmrWalletBase {
         synchronized (requestConnectionSwitchSynchronousLock) {
             isProcessingRequestConnectionSwitchSynchronous = true;
             try {
-                if (xmrConnectionService.requestConnectionSwitch(sourceConnection, this, skipCooldown)) {
-                    onConnectionChanged(xmrConnectionService.getConnection()); // handle connection change on same thread
-                    return true;
-                }
-                return false;
+                if (!xmrConnectionService.requestConnectionSwitch(sourceConnection, this, skipCooldown)) return false;
             } finally {
                 isProcessingRequestConnectionSwitchSynchronous = false;
             }
         }
+        onConnectionChanged(xmrConnectionService.getConnection()); // handle on same thread, off the switch lock since callers can hold walletLock
+        return true;
     }
 
     private void onNewBlock(long height) {

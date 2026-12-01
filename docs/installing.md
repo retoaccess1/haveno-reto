@@ -27,7 +27,7 @@ On all platforms, install Java JDK 21:
 
 ```
 curl -s "https://get.sdkman.io" | bash
-sdk install java 21.0.9.fx-librca
+sdk install java 21.0.13.1+5-librca
 ```
 
 Restart the terminal for the changes to take effect.
@@ -53,7 +53,7 @@ If it's the first time you are building Haveno, run the following commands to do
 ```
 git clone https://github.com/haveno-dex/haveno.git
 cd haveno
-git checkout v1.13.0
+git checkout v1.14.0
 make
 ```
 
@@ -64,7 +64,7 @@ Run `make help` for all build targets (daemon JAR, desktop JAR, packaging, etc.)
 If you are updating from a previous version, run from the root of the repository:
 
 ```
-git checkout v1.13.0
+git checkout v1.14.0
 git pull
 make clean && make
 ```
@@ -92,7 +92,7 @@ If you want to try Haveno in a live setup, launch a Haveno instance that will co
 Steps:
 
 1. Run `make user1-desktop-stagenet` to start the application.
-2. Click on the "Funds" tab in the top menu and copy the generated XMR address.
+2. Click on the "Wallet" tab in the top menu and copy the generated XMR address.
 3. Go to the [stagenet faucet](https://stagenet-faucet.xmr-tw.org) and paste the address above in the "Get XMR" field. Submit and see the stagenet coins being sent to your Haveno instance.
 4. While you wait the 10 confirmations (20 minutes) needed for your funds to be spendable, create a fiat account by clicking on "Account" in the top menu, select the "National currency accounts" tab, then add a new account. For simplicity, we suggest to test using a Revolut account with a random ID.
 5. Now pick up an existing offer or open a new one. Fund your trade and wait 10 blocks for your deposit to be unlocked.

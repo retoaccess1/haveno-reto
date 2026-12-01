@@ -12,7 +12,7 @@
     -fx-mid-text-color: -bs-text-color;
     -bs-background-color: #ffffff;
     -bs-background-gray: #d5dae1;
-    -bs-content-background-gray: #f5f6f8;
+    -bs-content-background-gray: #eceef1;
     -fx-background: -bs-content-background-gray;
     -bs-color-gray-13: #202e45;
     -bs-color-gray-11: #202e45;
@@ -67,7 +67,7 @@
     -bs-rd-nav-hover-text: white;
     -bs-rd-tab-border: transparent;
     -bs-tab-content-area: #ffffff;
-    -bs-color-gray-background: #f5f6f8;
+    -bs-color-gray-background: #eceef1;
     -bs-content-pane-bg-top: -bs-color-gray-background;
     -bs-content-pane-bg-bottom: -bs-color-gray-background;
     -bs-wizard-backdrop: -bs-color-gray-background;
@@ -76,7 +76,7 @@
     -bs-scroll-pane-background: transparent;
     -bs-tab-content-area: transparent;
     -bs-viewport-background: transparent;
-    -bs-footer-pane-background: #eceef1;
+    -bs-footer-pane-background: -bs-color-gray-1;
     -bs-footer-pane-text: -bs-color-gray-6;
     -bs-footer-pane-line: -bs-color-gray-2;
     -bs-rd-font-balance: white;
@@ -97,8 +97,8 @@
     -bs-rd-error-red: #dd0000;
     -bs-rd-message-bubble: -bs-color-primary;
     -bs-rd-message-bubble-other: #ffffff;
-    -bs-rd-chat-background: #edf0f5;
-    -bs-rd-message-bubble-system: -bs-color-gray-1;
+    -bs-rd-chat-background: -bs-content-background-gray;
+    -bs-rd-message-bubble-system: #dbdfe6;
     -bs-rd-message-bubble-system-border: -bs-color-gray-2;
     -bs-toggle-selected: #7b7b7b;
     -bs-rd-tooltip-truncated: -bs-text-color;
@@ -173,9 +173,13 @@
     -jfx-unselected-color: -bs-color-gray-6;
 }
 
-/* limit the lighter gray to buttons, preserving offer-form glyphs */
-.jfx-button, .toggle-button-no-slider {
-    -bs-color-gray-bbb: #e2e6eb;
+/* keep trailing zeros and offer form glyphs legible on light surfaces */
+.zero-decimals {
+    -bs-color-gray-3: #8b96a8;
+}
+
+.opaque-icon, .opaque-icon-character {
+    -bs-color-gray-bbb: #8b96a8;
 }
 
 .pill-toggle-button {
@@ -255,6 +259,10 @@
     -bs-rd-green: -bs-color-primary;
 }
 
+.trade-detail-view .trade-workspace {
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.08), 14, 0, 0, 3);
+}
+
 .list-view .list-cell:odd {
     -fx-background-color: -bs-color-background-row-odd;
 }
@@ -284,6 +292,19 @@
     /* muted selection stays visible while interacting with the selected row's details */
     -fx-selection-bar: -bs-combo-popup-selected;
     -fx-selection-bar-non-focused: -fx-selection-bar;
+}
+
+/* border and drop shadow of the market cards for tables, drawn as stacked fills behind the table:
+   an effect would blur the whole table on every repaint */
+.table-view.rounded-table,
+.scroll-pane.table-scroll-pane,
+.table-card {
+    -fx-background-color: rgba(0, 0, 0, 0.004), rgba(0, 0, 0, 0.004), rgba(0, 0, 0, 0.004), rgba(0, 0, 0, 0.004),
+        rgba(0, 0, 0, 0.008), rgba(0, 0, 0, 0.008), rgba(0, 0, 0, 0.004), rgba(0, 0, 0, 0.008), rgba(0, 0, 0, 0.008),
+        rgba(0, 0, 0, 0.004), -bs-offer-card-border, -bs-color-background-pane;
+    -fx-background-insets: -7 -10 -13 -10, -5 -8 -11 -8, -3 -6 -9 -6, -2 -5 -8 -5, -1 -4 -7 -4, 0 -3 -6 -3,
+        1 -2 -5 -2, 2 -1 -4 -1, 3 0 -3 0, 4 1 -2 1, -1, 0;
+    -fx-background-radius: 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 11, 10;
 }
 
 .table-view .table-row-cell:filled:hover,
@@ -380,14 +401,14 @@
     -network-text: #202e45;
     -network-dim: #53657f;
     -network-faint: #8a97aa;
-    -network-line: #e3e6eb;
+    -network-line: -bs-color-hairline;
     -network-blue: #235cbc;
-    -network-active: rgba(35,92,188,0.06);
+    -network-active: #f2f5fb;
     -network-selected: rgba(35,92,188,0.12);
     -network-hover: rgba(35,92,188,0.035);
     -network-green: #397944;
     -network-green-background: rgba(57,121,68,0.10);
     -network-amber: #886020;
     -network-red: #c0392b;
-    -network-warning-background: rgba(136,96,32,0.07);
+    -network-warning-background: #f7f4f0;
 }

@@ -73,9 +73,6 @@ seednode-jar: localnet
 package: localnet
 	$(GRADLE) :desktop:packageInstallers $(GRADLE_EXTRA)
 
-daemon: localnet
-	./gradlew :daemon:shadowJar -x test -x checkstyleMain -x checkstyleTest
-
 # build haveno without tests
 skip-tests: check-java localnet
 	$(GRADLE) build $(SKIP_CHECKS) $(GRADLE_EXTRA)
@@ -199,8 +196,8 @@ funding-wallet-local:
 		--wallet-dir ./.localnet \
 
 # mine blocks at random intervals averaging one second, e.g. make miner-local ADDRESS=<address>
+miner-local: ADDRESS ?= 45L2BnYnjPe4K74PfyNLCg37UPr7GTeVcRaSQYVTNFw9XebBpTexBTFNzCMhHWM5ftFBFiQMbAAd5ZR5fRdjx67R3h5mhTY
 miner-local:
-	@test -n "$(ADDRESS)" || { echo "Usage: make miner-local ADDRESS=<address>"; exit 1; }
 	@echo "Mining a block about every second to $(ADDRESS)"
 	@while true; do \
 		curl -s http://localhost:28081/json_rpc -H 'Content-Type: application/json' \
@@ -239,7 +236,6 @@ seednode-local:
 		--useDevPrivilegeKeys=true \
 		--nodePort=2002 \
 		--appName=haveno-XMR_LOCAL_Seed_2002 \
-		--xmrNode=http://localhost:28081 \
 
 seednode2-local:
 	./haveno-seednode$(APP_EXT) \
@@ -248,7 +244,6 @@ seednode2-local:
 		--useDevPrivilegeKeys=true \
 		--nodePort=2003 \
 		--appName=haveno-XMR_LOCAL_Seed_2003 \
-		--xmrNode=http://localhost:28081 \
 
 arbitrator-daemon-local:
 	# Arbitrator needs to be registered before making trades
@@ -398,7 +393,6 @@ seednode-stagenet:
 		--useDevPrivilegeKeys=false \
 		--nodePort=3002 \
 		--appName=haveno-XMR_STAGENET_Seed_3002 \
-		--xmrNode=http://127.0.0.1:38081 \
 
 seednode2-stagenet:
 	./haveno-seednode$(APP_EXT) \
@@ -407,7 +401,6 @@ seednode2-stagenet:
 		--useDevPrivilegeKeys=false \
 		--nodePort=3003 \
 		--appName=haveno-XMR_STAGENET_Seed_3003 \
-		--xmrNode=http://127.0.0.1:38081 \
 
 arbitrator-daemon-stagenet:
 	# Arbitrator needs to be registered before making trades
@@ -532,7 +525,6 @@ seednode:
 		--useDevPrivilegeKeys=false \
 		--nodePort=1002 \
 		--appName=haveno-reto-XMR_MAINNET_Seed_1002 \
-		--xmrNode=http://127.0.0.1:18081 \
 
 seednode2:
 	./haveno-seednode$(APP_EXT) \
@@ -541,7 +533,6 @@ seednode2:
 		--useDevPrivilegeKeys=false \
 		--nodePort=1003 \
 		--appName=haveno-reto-XMR_MAINNET_Seed_1003 \
-		--xmrNode=http://127.0.0.1:18081 \
 
 arbitrator-daemon-mainnet:
 	# Arbitrator needs to be registered before making trades

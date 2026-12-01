@@ -48,6 +48,7 @@ import haveno.core.util.PriceUtil;
 import haveno.core.util.VolumeUtil;
 import haveno.core.util.coin.CoinFormatter;
 import haveno.core.xmr.setup.WalletsSetup;
+import haveno.core.xmr.wallet.Restrictions;
 import haveno.desktop.Navigation;
 import haveno.desktop.common.model.ActivatableViewModel;
 import haveno.desktop.main.MainView;
@@ -83,6 +84,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
@@ -646,6 +648,13 @@ abstract class OfferBookViewModel extends ActivatableViewModel {
                         formatVolume(offer, false).toLowerCase().contains(filterText.toLowerCase());
             });
 
+            // filter deposit and price percentage, a typed number only from the start of a number so 0% matches neither 10% nor 1.00%
+            // (?U) matches the digits of any locale and \x{66B} is the Arabic decimal separator
+            Pattern numberPattern = Pattern.compile("(?U)(?<![\\d.\\x{66B}](?=\\d))" + Pattern.quote(filterText));
+            nextPredicate = nextPredicate.or(offerBookListItem ->
+                    numberPattern.matcher(getDeposit(offerBookListItem.getOffer())).find() ||
+                    numberPattern.matcher(getPriceAsPercentage(offerBookListItem)).find());
+
             // filter extra info
             nextPredicate = nextPredicate.or(offerBookListItem -> {
                 return offerBookListItem.getOffer().getCombinedExtraInfo() != null &&
@@ -683,7 +692,8 @@ abstract class OfferBookViewModel extends ActivatableViewModel {
         // This code duplicates code in the view at the button column. We need there the different results for
         // display in popups so we cannot replace that with the predicate. Any change need to be applied in both
         // places.
-        return offerBookListItem -> offerFilterService.canTakeOffer(offerBookListItem.getOffer(), false).isValid();
+        return offerBookListItem -> isMyOffer(offerBookListItem.getOffer()) ||
+                offerFilterService.canTakeOffer(offerBookListItem.getOffer(), false).isValid();
     }
 
     boolean isOfferBanned(Offer offer) {
@@ -729,9 +739,19 @@ abstract class OfferBookViewModel extends ActivatableViewModel {
         return (direction == OfferDirection.BUY) ? Res.get("shared.buyingXMRWith", currencyCode) : Res.get("shared.sellingXMRFor", currencyCode);
     }
 
-    public String formatDepositString(BigInteger deposit, long amount) {
+    // deposit of the taker as shown in the offer book
+    private String getDeposit(Offer offer) {
+        BigInteger deposit = offer.getDirection() == OfferDirection.SELL ? offer.getMaxBuyerSecurityDeposit() : offer.getMaxSellerSecurityDeposit();
+        return formatDepositString(deposit, offer.getAmount().longValueExact(), offer.isRange());
+    }
+
+    public String formatDepositString(BigInteger deposit, long amount, boolean isRange) {
         var percentage = FormattingUtils.formatToRoundedPercentWithSymbol(HavenoUtils.divide(deposit, BigInteger.valueOf(amount)));
-        return HavenoUtils.formatXmr(deposit) + " (" + percentage + ")";
+        if (deposit.signum() == 0) return percentage;
+
+        // the minimum deposit is a set amount for any trade amount
+        if (deposit.compareTo(Restrictions.getMinSecurityDeposit()) <= 0) return HavenoUtils.formatXmr(deposit);
+        return (isRange ? "<= " : "") + HavenoUtils.formatXmr(deposit) + " (" + percentage + ")";
     }
 
     PaymentMethod getShowAllEntryForPaymentMethod() {

@@ -182,7 +182,7 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
         offerToolsBox.setPadding(new Insets(0, 0, 0, 0));
 
         currencyComboBox = new AutocompleteComboBox<>();
-        currencyComboBox.setFitToValue(110); // three letter codes share this width
+        currencyComboBox.setFitToValue(80);
         currencyComboBox.setMinWidth(Region.USE_PREF_SIZE); // never clip the code
         currencyComboBox.getStyleClass().addAll("input-with-border", "filter-pill");
         currencyComboBox.setEditorGraphic(GUIUtil::getCurrencyPillGraphic);
@@ -247,6 +247,7 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
         HBox.setHgrow(filterInputField, Priority.ALWAYS); // shares spare width with the create offer button and gives it up before the filters shrink
 
         HBox.setHgrow(createOfferVBox, Priority.ALWAYS); // widens the button along with the search field, then keeps it at the right
+        HBox.setMargin(createOfferVBox, new Insets(-2, 0, -2, 0)); // the taller button overhangs the row evenly, so the filters set its height and sit as high as the market view selectors
         offerToolsBox.getChildren().addAll(currencyComboBox, paymentMethodComboBox,
                 matchingOffersToggleButton, privateOffersToggleButton, noDepositOffersToggleButton, filterInputField, createOfferVBox);
 
@@ -1168,9 +1169,8 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
                                         setGraphic(null);
                                     } else {
                                         setText("");
-                                        String rangePrefix = item.getOffer().isRange() ? "<= " : "";
-                                        setGraphic(new ColoredDecimalPlacesWithZerosText(rangePrefix + model.formatDepositString(
-                                                deposit, item.getOffer().getAmount().longValueExact()),
+                                        setGraphic(new ColoredDecimalPlacesWithZerosText(model.formatDepositString(
+                                                deposit, item.getOffer().getAmount().longValueExact(), item.getOffer().isRange()),
                                                 GUIUtil.AMOUNT_DECIMALS_WITH_ZEROS));
                                     }
                                 } else {

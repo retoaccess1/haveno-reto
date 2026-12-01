@@ -227,7 +227,7 @@ public class OfferBookChartView extends ActivatableViewAndModel<VBox, OfferBookC
         this.currencyComboBox = new AutocompleteComboBox<>();
         this.currencyComboBox.setCellFactory(GUIUtil.getCurrencyListItemCellFactory(Res.get("shared.oneOffer"),
                 Res.get("shared.multipleOffers")));
-        this.currencyComboBox.setFitToValue(110);
+        this.currencyComboBox.setFitToValue(80);
         this.currencyComboBox.getStyleClass().addAll("input-with-border", "filter-pill");
         this.currencyComboBox.setEditorGraphic(GUIUtil::getCurrencyPillGraphic);
         Accessibility.setHelp(this.currencyComboBox, Res.get("shared.currency"));
@@ -444,7 +444,6 @@ public class OfferBookChartView extends ActivatableViewAndModel<VBox, OfferBookC
         xAxis.setMinorTickVisible(false);
 
         yAxis = new NumberAxis();
-        yAxis.setForceZeroInRange(false);
         yAxis.setSide(Side.RIGHT);
         yAxis.setAutoRanging(true);
         yAxis.setTickMarkVisible(true);
@@ -1112,9 +1111,10 @@ public class OfferBookChartView extends ActivatableViewAndModel<VBox, OfferBookC
             String percentText = offer != null ? model.getPriceAsPercentage(offer.offer)
                     : isMarketPrice || chartMarketPrice <= 0 ? "" : FormattingUtils.formatPercentagePrice(Math.abs(price / chartMarketPrice - 1));
             if (!percentText.isEmpty()) percentChip = chipBox(addChip(percentText, x, plot.getMinY() - DEVIATION_TICK_HEIGHT - CHIP_HEIGHT, plot));
-            if (offer != null && isPlotted) {
-                // the depth up to the offer reads on the volume axis, level with the marker
-                Label chip = addChip(FormattingUtils.formatRoundedDoubleWithPrecision(offer.accumulated, 2), x, y, plot);
+            if (offer != null) {
+                // the depth up to the offer reads on the volume axis at its height, pinned to the top past the scale
+                String depthText = FormattingUtils.formatRoundedDoubleWithPrecision(offer.accumulated, 2);
+                Label chip = addChip(offer.accumulated > yAxis.getUpperBound() ? depthText + " \u25B4" : depthText, x, y, plot);
                 chip.relocate(Math.min(plot.getMaxX() + yAxis.getTickLength(), focusPane.getWidth() - chip.getWidth()),
                         Math.max(plot.getMinY(), Math.min(y - CHIP_HEIGHT / 2, plot.getMaxY() - CHIP_HEIGHT)));
                 depthChip = chipBox(chip);
@@ -1318,6 +1318,10 @@ public class OfferBookChartView extends ActivatableViewAndModel<VBox, OfferBookC
     // from the market price, or from the best price if that is nearer the other side, at most 7% of its price.
     private static final double RANGE_CONTEXT_RATIO = 2;
     private static final double RANGE_CONTEXT_PRICE_RATIO = 0.07;
+    // Past 12% from the market price, or from the best price without one, the range ends past its farthest offer
+    // by a twentieth of that offer's distance from the price.
+    private static final double RANGE_CONTEXT_REACH_RATIO = 0.12;
+    private static final double RANGE_MARGIN_RATIO = 0.05;
     // The range reaches at least the tenth offer of the side, so thin books show in full.
     private static final int RANGE_MIN_OFFERS = 10;
     // The range ends short of 3x the farther of the market price and the best price.
@@ -1384,10 +1388,16 @@ public class OfferBookChartView extends ActivatableViewAndModel<VBox, OfferBookC
             }
             double nearPrice = farSideHigh ? Math.min(bestPrice, anchorPrice) : Math.max(bestPrice, anchorPrice);
             double context = Math.min(RANGE_CONTEXT_RATIO * Math.abs(earnedPrice - nearPrice), earnedPrice * RANGE_CONTEXT_PRICE_RATIO);
-            double rangeEnd = farSideHigh ? earnedPrice + context : earnedPrice - context;
+            double rangeEnd = farSideHigh
+                    ? Math.min(Math.max(earnedPrice + context, minOffersPrice), Math.nextDown(outerLimit))
+                    : Math.max(Math.min(earnedPrice - context, minOffersPrice), Math.nextUp(outerLimit));
+            double farthestPrice = outward.stream().mapToDouble(o -> o.getXValue().doubleValue())
+                    .takeWhile(price -> farSideHigh ? price <= rangeEnd : price >= rangeEnd).reduce(bestPrice, (nearer, farther) -> farther);
+            double marginEnd = farthestPrice + (farthestPrice - anchorPrice) * RANGE_MARGIN_RATIO;
+            double contextReach = anchorPrice * (farSideHigh ? 1 + RANGE_CONTEXT_REACH_RATIO : 1 - RANGE_CONTEXT_REACH_RATIO);
             return new Range(earnedPrice, farSideHigh
-                    ? Math.min(Math.max(rangeEnd, minOffersPrice), Math.nextDown(outerLimit))
-                    : Math.max(Math.min(rangeEnd, minOffersPrice), Math.nextUp(outerLimit)));
+                    ? Math.min(rangeEnd, Math.max(marginEnd, contextReach))
+                    : Math.max(rangeEnd, Math.min(marginEnd, contextReach)));
         }
     }
 

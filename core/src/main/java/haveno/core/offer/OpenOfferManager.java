@@ -1147,6 +1147,7 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
         BigInteger unallocatedBalance = xmrWalletService.getBalance();
         for (OpenOffer openOffer : getOpenOffersWithoutClones()) {
             if (openOffer.getState() != OpenOffer.State.PENDING) continue;
+            if (openOffer.getReserveTxHash() != null) continue; // reserved funds are frozen and already excluded from balance
             if (openOffer.isReserveExactAmount()) {
                 if (!isSplitOutputFrozen(openOffer)) unallocatedBalance = unallocatedBalance.subtract(openOffer.getOffer().getAmountNeeded()); // frozen split output is already excluded from balance
             } else if (openOffer.getScheduledAmount() != null && !openOffer.getScheduledAmount().isEmpty()) {
@@ -1428,15 +1429,14 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
                     boolean scheduledTxsAvailable = true;
                     for (MoneroTxWallet tx : xmrWalletService.getTxs(openOffer.getScheduledTxHashes())) {
                         if (tx.getHash().equals(openOffer.getSplitOutputTxHash())) continue; // split output availability is checked separately
-                        if (!tx.isLocked() && !hasSpendableAmount(tx)) {
+                        if (Boolean.TRUE.equals(tx.isFailed()) || (!tx.isLocked() && !hasSpendableAmount(tx))) {
                             scheduledTxsAvailable = false;
                             break;
                         }
                     }
                     if (!scheduledTxsAvailable) {
                         log.warn("Scheduled txs are no longer available for offer {}, rescheduling", openOffer.getId());
-                        openOffer.setScheduledAmount(null);
-                        openOffer.setScheduledTxHashes(null);
+                        setScheduledTxs(openOffers, openOffer, null, null);
                     }
                 }
 
@@ -1456,21 +1456,15 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
                         }
                     }
 
-                    // if wallet has exact available balance, try to sign and post directly
-                    if (xmrWalletService.getAvailableBalance().equals(amountNeeded)) {
-                        signAndPostOffer(openOffer, true, resultHandler, (errorMessage) -> {
-                            splitOrSchedule(splitOutputTx, openOffers, openOffer, amountNeeded, resultHandler, errorMessageHandler);
-                        });
-                        return;
-                    } else {
-                        splitOrSchedule(splitOutputTx, openOffers, openOffer, amountNeeded, resultHandler, errorMessageHandler);
-                    }
+                    // reserve directly if the wallet has exactly the funds needed and no split output, since exact funds cannot pay to split
+                    if (splitOutputTx == null && xmrWalletService.getAvailableBalance().equals(amountNeeded)) reserveAndPostOffer(openOffer, resultHandler, errorMessageHandler);
+                    else splitOrSchedule(splitOutputTx, openOffers, openOffer, amountNeeded, resultHandler, errorMessageHandler);
                 } else {
 
                     // sign and post offer if enough funds
                     boolean hasSufficientBalance = xmrWalletService.getAvailableBalance().compareTo(amountNeeded) >= 0;
                     if (hasSufficientBalance) {
-                        signAndPostOffer(openOffer, true, resultHandler, errorMessageHandler);
+                        reserveAndPostOffer(openOffer, resultHandler, errorMessageHandler);
                         return;
                     } else if (openOffer.getScheduledTxHashes() == null) {
                         scheduleWithEarliestTxs(openOffers, openOffer);
@@ -1523,9 +1517,9 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
             // get recorded split output tx
             MoneroTxWallet splitOutputTx = xmrWalletService.getTx(openOffer.getSplitOutputTxHash());
 
-            // check if split output tx is available for offer
+            // check if split output tx is available for offer, where a failed tx stays locked
             if (splitOutputTx != null) {
-                if (splitOutputTx.isLocked() || isSplitOutputAvailable(openOffers, openOffer, splitOutputTx)) return splitOutputTx;
+                if (!Boolean.TRUE.equals(splitOutputTx.isFailed()) && (splitOutputTx.isLocked() || isSplitOutputAvailable(openOffers, openOffer, splitOutputTx))) return splitOutputTx;
                 else log.warn("Split output tx is no longer available for offerId={}, txId={}", openOffer.getId(), openOffer.getSplitOutputTxHash());
             } else {
                 log.warn("Split output tx no longer exists for offerId={}, txId={}", openOffer.getId(), openOffer.getSplitOutputTxHash());
@@ -1632,8 +1626,8 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
                 setSplitOutputTx(openOffers, openOffer, null);
             }
             try {
-                splitOrScheduleAux(openOffers, openOffer, amountNeeded);
-                resultHandler.handleResult(null);
+                if (splitOrScheduleAux(openOffers, openOffer, amountNeeded)) resultHandler.handleResult(null);
+                else reserveAndPostOffer(openOffer, resultHandler, errorMessageHandler); // reserve funds directly
                 return;
             } catch (Exception e) {
                 if (openOffer.isCanceled()) {
@@ -1648,7 +1642,7 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
         } else if (!splitOutputTx.isLocked()) {
 
             // otherwise sign and post offer if split output available
-            signAndPostOffer(openOffer, true, resultHandler, errorMessageHandler);
+            reserveAndPostOffer(openOffer, resultHandler, errorMessageHandler);
             return;
         } else {
             resultHandler.handleResult(null);
@@ -1656,16 +1650,29 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
         }
     }
 
-    private void splitOrScheduleAux(List<OpenOffer> openOffers, OpenOffer openOffer, BigInteger offerReserveAmount) {
+    // split or schedule funds for the offer, returning false if the available balance covers it but not the fee to split
+    private boolean splitOrScheduleAux(List<OpenOffer> openOffers, OpenOffer openOffer, BigInteger offerReserveAmount) {
 
         // handle sufficient available balance to split output
         boolean sufficientAvailableBalance = xmrWalletService.getAvailableBalance().compareTo(offerReserveAmount) >= 0;
         if (sufficientAvailableBalance && openOffer.getSplitOutputTxHash() == null) {
             log.info("Splitting and scheduling outputs for offer {}", openOffer.getShortId());
-            splitAndSchedule(openOffers, openOffer);
+            try {
+                splitAndSchedule(openOffers, openOffer);
+            } catch (Exception e) {
+                if (!openOffer.isCanceled() && isFeeUnaffordable(e)) return false;
+                throw e;
+            }
         } else if (openOffer.getScheduledTxHashes() == null) {
             scheduleWithEarliestTxs(openOffers, openOffer);
         }
+        return true;
+    }
+
+    // wallet errors for funds which cannot also pay the mining fee
+    private static boolean isFeeUnaffordable(Exception e) {
+        String msg = String.valueOf(e.getMessage()).toLowerCase();
+        return msg.contains("not enough money") || msg.contains("not enough unlocked money") || HavenoUtils.isTxNotPossible(e);
     }
 
     private MoneroTxWallet splitAndSchedule(List<OpenOffer> openOffers, OpenOffer openOffer) {
@@ -1723,7 +1730,7 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
         BigInteger offerReserveAmount = openOffer.getOffer().getAmountNeeded();
         BigInteger scheduledAmount = BigInteger.ZERO;
         Set<MoneroTxWallet> scheduledTxs = new HashSet<MoneroTxWallet>();
-        for (MoneroTxWallet tx : xmrWalletService.getTxs()) {
+        for (MoneroTxWallet tx : xmrWalletService.getTxs(false)) {
 
             // get unscheduled spendable amount
             BigInteger spendableAmount = getUnscheduledSpendableAmount(tx, openOffers);
@@ -1741,9 +1748,16 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
         if (scheduledAmount.compareTo(offerReserveAmount) < 0) throw new RuntimeException("Not enough funds to create offer " + openOffer.getId());
 
         // schedule txs
-        openOffer.setScheduledTxHashes(scheduledTxs.stream().map(tx -> tx.getHash()).collect(Collectors.toList()));
-        openOffer.setScheduledAmount(scheduledAmount.toString());
+        setScheduledTxs(openOffers, openOffer, scheduledTxs.stream().map(tx -> tx.getHash()).collect(Collectors.toList()), scheduledAmount.toString());
         openOffer.setState(OpenOffer.State.PENDING);
+    }
+
+    // set scheduled txs of the offer and its clones, which share them
+    private void setScheduledTxs(List<OpenOffer> openOffers, OpenOffer openOffer, List<String> txHashes, String amount) {
+        for (OpenOffer groupOffer : getOpenOfferGroup(openOffers, openOffer.getGroupId())) {
+            groupOffer.setScheduledTxHashes(txHashes);
+            groupOffer.setScheduledAmount(amount);
+        }
     }
 
     private BigInteger getUnscheduledSpendableAmount(MoneroTxWallet tx, List<OpenOffer> openOffers) {
@@ -1800,7 +1814,7 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
 
     private boolean isTxScheduledByOtherOffer(List<OpenOffer> openOffers, OpenOffer openOffer, String txHash) {
         for (OpenOffer otherOffer : openOffers) {
-            if (otherOffer == openOffer) continue;
+            if (otherOffer == openOffer || (openOffer != null && openOffer.getGroupId().equals(otherOffer.getGroupId()))) continue;
             if (otherOffer.getState() != OpenOffer.State.PENDING) continue;
             if (txHash.equals(otherOffer.getSplitOutputTxHash())) return true;
             if (otherOffer.getScheduledTxHashes() != null) {
@@ -1810,6 +1824,14 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
             }
         }
         return false;
+    }
+
+    // reserve funds for the offer and post it, invalidating an offer whose funds cannot be spent to reserve it
+    private void reserveAndPostOffer(OpenOffer openOffer, TransactionResultHandler resultHandler, ErrorMessageHandler errorMessageHandler) {
+        signAndPostOffer(openOffer, true, resultHandler, (errorMessage) -> {
+            if (!openOffer.isCanceled() && String.valueOf(errorMessage).toLowerCase().contains("tx not possible")) openOffer.getOffer().setState(Offer.State.INVALID);
+            errorMessageHandler.handleErrorMessage(errorMessage);
+        });
     }
 
     private void signAndPostOffer(OpenOffer openOffer,
@@ -1843,6 +1865,7 @@ public class OpenOfferManager implements PeerManager.Listener, DecryptedDirectMe
                     // set offer state
                     openOffer.setScheduledTxHashes(null);
                     openOffer.setScheduledAmount(null);
+                    setScheduledTxs(getOpenOffers(), openOffer, null, null); // clones share the reserve tx
                     requestPersistence();
 
                     if (!stopped) {

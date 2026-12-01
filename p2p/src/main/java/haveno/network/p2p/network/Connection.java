@@ -36,7 +36,6 @@ package haveno.network.p2p.network;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
-import com.google.common.io.ByteStreams;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.inject.Inject;
 import com.google.protobuf.CodedInputStream;
@@ -64,6 +63,7 @@ import haveno.network.p2p.peers.peerexchange.messages.GetPeersRequest;
 import haveno.network.p2p.storage.P2PDataStorage;
 import haveno.network.p2p.storage.messages.AddDataMessage;
 import haveno.network.p2p.storage.messages.AddPersistableNetworkPayloadMessage;
+import haveno.network.p2p.storage.messages.BroadcastMessage;
 import haveno.network.p2p.storage.messages.RefreshOfferMessage;
 import haveno.network.p2p.storage.messages.RemoveDataMessage;
 import haveno.network.p2p.storage.payload.CapabilityRequiringPayload;
@@ -98,6 +98,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -127,6 +128,8 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
     //TODO decrease limits again after testing
     private static final int SOCKET_TIMEOUT = (int) TimeUnit.SECONDS.toMillis(240);
     private static final int SHUTDOWN_TIMEOUT = 100;
+    // the objects of a parsed frame need many times its size, so frames above the standard limit are parsed one at a time
+    private static final ReentrantLock LARGE_FRAME_LOCK = new ReentrantLock(true);
     public static final String THREAD_ID = Connection.class.getSimpleName();
     public static final long LOG_THROTTLE_INTERVAL_MS = 180000; // throttle logging rule violations and warnings to once every 3 mins
     public static final int POSSIBLE_DOS_THRESHOLD = 60;
@@ -191,7 +194,7 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
     private final CopyOnWriteArraySet<WeakReference<SupportedCapabilitiesListener>> capabilitiesListeners = new CopyOnWriteArraySet<>();
 
     @Getter
-    private RuleViolation ruleViolation;
+    private volatile RuleViolation ruleViolation;
     // ensures the peer failure counter is adjusted at most once, as onDisconnect can fire more than once
     private final AtomicBoolean peerFaultAccounted = new AtomicBoolean();
     private final ConcurrentHashMap<RuleViolation, Integer> ruleViolations = new ConcurrentHashMap<>();
@@ -552,13 +555,11 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
         for (NetworkEnvelope networkEnvelope : networkEnvelopes) {
             if (Thread.currentThread().isInterrupted()) return; // skip if thread is interrupted
 
-            // If SendersNodeAddressMessage we do some verifications and apply if successful, otherwise we return false.
-            if (networkEnvelope instanceof SendersNodeAddressMessage) {
-                boolean isValid = processSendersNodeAddressMessage((SendersNodeAddressMessage) networkEnvelope);
-                if (!isValid) {
-                    throttleWarn("Received an invalid " + networkEnvelope.getClass().getSimpleName() + " at processing BundleOfEnvelopes");
-                    continue;
-                }
+            // only broadcast messages are bundled, any other element would skip the handling of a single message
+            if (!(networkEnvelope instanceof BroadcastMessage) || networkEnvelope instanceof BundleOfEnvelopes) {
+                if (reportInvalidRequest(RuleViolation.INVALID_DATA_TYPE, "Received a " + networkEnvelope.getClass().getSimpleName() + " in a BundleOfEnvelopes"))
+                    return;
+                continue;
             }
 
             if (networkEnvelope instanceof AddPersistableNetworkPayloadMessage) {
@@ -1007,16 +1008,19 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
                                 closeOnFrameViolation(RuleViolation.MAX_MSG_SIZE_EXCEEDED, "size > MAX_MSG_SIZE before parsing. size=" + envelopeSize);
                                 return;
                             }
-                            proto = protobuf.NetworkEnvelope.parseFrom(ByteStreams.limit(protoInputStream, envelopeSize));
+                            // buffered before parsing, so a peer sending slowly holds only the bytes it sent
+                            byte[] frame = protoInputStream.readNBytes(envelopeSize);
+                            if (frame.length == envelopeSize) { // else the stream ended inside the frame, which is a disconnect
+                                if (envelopeSize > PERMITTED_MESSAGE_SIZE) LARGE_FRAME_LOCK.lockInterruptibly();
+                                proto = NetworkEnvelope.PROTO_PARSER.parseFrom(frame);
+                            }
                         } catch (InvalidProtocolBufferException e) {
-                            // a malformed frame may be partially consumed, so the stream cannot be resynchronized
+                            // a malformed size prefix or frame closes the connection, an end of stream inside the prefix is a disconnect
                             if (!protoInputStream.eof) {
                                 closeOnFrameViolation(RuleViolation.INVALID_DATA_TYPE, e.getMessage());
                                 return;
                             }
                         }
-                        // a frame cut short by end of stream is a disconnect, whether or not its prefix parsed
-                        if (protoInputStream.eof) proto = null;
                     }
 
                     long ts = System.currentTimeMillis();
@@ -1076,6 +1080,7 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
                     }
 
                     NetworkEnvelope networkEnvelope = networkProtoResolver.fromProto(proto);
+                    releaseLargeFrameLock();
                     log.debug("<< Received networkEnvelope of type: {}", networkEnvelope.getClass().getSimpleName());
 
                     // We want to track the network_messages also before the checks, so do it early...
@@ -1153,6 +1158,7 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
 
                         statistic.updateLastReceivedMessageTimestamp();
                         onMessage(networkEnvelope, this);
+                        if (ruleViolation != null) return; // an element of a bundle closed the connection
                         ThreadUtils.execute(() -> connectionStatistics.addReceivedMsgMetrics(System.currentTimeMillis() - ts, size), THREAD_ID);
                     }
                 } catch (InvalidClassException e) {
@@ -1170,11 +1176,17 @@ public class Connection implements HasCapabilities, Runnable, MessageListener {
                     reportInvalidRequest(RuleViolation.INVALID_DATA_TYPE, e.getMessage());
                 } catch (Throwable t) {
                     handleException(t);
+                } finally {
+                    releaseLargeFrameLock(); // a frame which was not converted ends here
                 }
             }
         } catch (Throwable t) {
             handleException(t);
         }
+    }
+
+    private static void releaseLargeFrameLock() {
+        if (LARGE_FRAME_LOCK.isHeldByCurrentThread()) LARGE_FRAME_LOCK.unlock();
     }
 
     public boolean maybeHandleSupportedCapabilitiesMessage(NetworkEnvelope networkEnvelope) {

@@ -166,7 +166,7 @@ public abstract class MutableOfferView<M extends MutableOfferViewModel<?>> exten
             priceAsPercentageValueCurrencyBox, volumeValueCurrencyBox, priceValueCurrencyBox,
             minAmountValueCurrencyBox, securityDepositAndFeeBox, triggerPriceHBox;
 
-    private Subscription isWaitingForFundsSubscription, balanceSubscription;
+    private Subscription isWaitingForFundsSubscription, balanceSubscription, remainingSubscription;
     private ChangeListener<Boolean> amountFocusedListener, minAmountFocusedListener, volumeFocusedListener,
             securityDepositFocusedListener, priceFocusedListener, placeOfferCompletedListener,
             priceAsPercentageFocusedListener, getShowWalletFundedNotificationListener,
@@ -709,14 +709,7 @@ public abstract class MutableOfferView<M extends MutableOfferViewModel<?>> exten
         placeOfferBox.managedProperty().bind(model.getDataModel().getIsXmrWalletFunded().and(model.showPayFundsScreenDisplayed));
         placeOfferButton.disableProperty().bind(model.isPlaceOfferButtonDisabled);
         cancelButton2.disableProperty().bind(model.cancelButtonDisabled);
-        // shown once the wallet can cover the offer, naming the available balance that switching off may lock, rounded up to 0.01 XMR
-        reserveExactAmountSlider.textProperty().bind(createStringBinding(() -> {
-            BigInteger balance = model.getDataModel().getWalletAvailableBalance().get();
-            BigInteger step = BigInteger.TEN.pow(10);
-            if (balance != null) balance = balance.add(step).subtract(BigInteger.ONE).divide(step).multiply(step);
-            return Res.get("shared.reserveExactAmount", HavenoUtils.formatXmr(balance, true));
-        }, model.getDataModel().getWalletAvailableBalance()));
-        reserveExactAmountSlider.visibleProperty().bind(model.getDataModel().getIsWalletAvailableBalanceSufficient().and(model.showPayFundsScreenDisplayed));
+        reserveExactAmountSlider.visibleProperty().bind(model.showPayFundsScreenDisplayed);
         reserveExactAmountSlider.managedProperty().bind(reserveExactAmountSlider.visibleProperty());
 
         // trading account
@@ -774,7 +767,6 @@ public abstract class MutableOfferView<M extends MutableOfferViewModel<?>> exten
         placeOfferBox.managedProperty().unbind();
         placeOfferButton.disableProperty().unbind();
         cancelButton2.disableProperty().unbind();
-        reserveExactAmountSlider.textProperty().unbind();
         reserveExactAmountSlider.visibleProperty().unbind();
         reserveExactAmountSlider.managedProperty().unbind();
 
@@ -801,11 +793,13 @@ public abstract class MutableOfferView<M extends MutableOfferViewModel<?>> exten
         });
 
         balanceSubscription = EasyBind.subscribe(model.getDataModel().getUnallocatedBalance(), balanceTextField::setBalance);
+        remainingSubscription = EasyBind.subscribe(model.getDataModel().getMissingCoin(), balanceTextField::setRemainingAmount);
     }
 
     private void removeSubscriptions() {
         isWaitingForFundsSubscription.unsubscribe();
         balanceSubscription.unsubscribe();
+        remainingSubscription.unsubscribe();
     }
 
     private void createListeners() {
@@ -1458,7 +1452,7 @@ public abstract class MutableOfferView<M extends MutableOfferViewModel<?>> exten
             GridPane.setMargin(field, new Insets(margin.getTop(), 170, margin.getBottom(), margin.getLeft()));
         }
 
-        reserveExactAmountSlider = FormBuilder.addSlideToggleButton(gridPane, ++gridRow, "");
+        reserveExactAmountSlider = FormBuilder.addSlideToggleButton(gridPane, ++gridRow, Res.get("shared.reserveExactAmount"));
         GridPane.setHalignment(reserveExactAmountSlider, HPos.LEFT);
         reserveExactAmountSlider.setVisible(false);
         reserveExactAmountSlider.setManaged(false);
@@ -1467,8 +1461,8 @@ public abstract class MutableOfferView<M extends MutableOfferViewModel<?>> exten
             boolean selected = reserveExactAmountSlider.isSelected();
             if (selected != preferences.getSplitOfferOutput()) {
                 preferences.setSplitOfferOutput(selected);
-                model.dataModel.setReserveExactAmount(selected);
             }
+            model.dataModel.setReserveExactAmount(selected);
         });
 
         fundingHBox = new HBox();

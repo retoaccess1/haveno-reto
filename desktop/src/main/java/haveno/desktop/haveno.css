@@ -194,6 +194,10 @@
     -fx-text-fill: -bs-background-color;
 }
 
+.action-button.destructive-button {
+    -bs-color-primary-dark: -bs-red;
+}
+
 .action-button.compact-button, .compact-button  {
     -fx-padding: 0 15 0 15;
 }
@@ -342,6 +346,17 @@
 
 .filter-pill.jfx-text-field {
     -fx-padding: 5 14 5 36; /* room for the search icon */
+}
+
+/* bordered filter pills paint their full height like the filter toggles */
+.filter-pill.input-with-border {
+    -fx-padding: 6 14 6 14;
+    -fx-border-insets: 0;
+    -fx-background-insets: 0;
+}
+
+.filter-pill.input-with-border.jfx-text-field {
+    -fx-padding: 6 14 6 36;
 }
 
 .filter-pill > .filter-icon {
@@ -2256,7 +2271,35 @@ textfield */
 
 .table-view {
     -fx-control-inner-background-alt: -fx-control-inner-background;
+    /* no frame of its own, which would inset the body of an empty table from its header */
+    -fx-background-insets: 0;
     -fx-padding: 0;
+}
+
+/* rounded tables are not clipped, so a shadow can show around them: the header rounds the top corners
+   and a clip on the rows the bottom ones */
+.table-view.rounded-table {
+    -fx-background-radius: 10;
+}
+
+.table-view.rounded-table > .column-header-background {
+    -fx-background-radius: 10 10 0 0;
+}
+
+/* edge headers show the rounded header row through: their own fill would square its corners */
+.table-view.rounded-table .column-header.first-column,
+.table-view.rounded-table .column-header.last-column {
+    -fx-background-color: transparent;
+}
+
+.table-view.rounded-table > .placeholder {
+    -fx-background-radius: 0 0 10 10;
+}
+
+/* wrapper drawing the card of a table that is clipped whole */
+.table-card {
+    -fx-background-color: -bs-color-background-row-even;
+    -fx-background-radius: 10;
 }
 
 .table-view .column-header-background {
@@ -3091,6 +3134,14 @@ textfield */
     -fx-background-color: transparent;
 }
 
+/* the horizontal bar is the bottom of the rounded card */
+.table-scroll-pane > .scroll-bar:horizontal,
+.table-scroll-pane > .scroll-bar:horizontal .track,
+.table-scroll-pane > .scroll-bar:horizontal .track-background {
+    -fx-background-radius: 0 0 10 10;
+    -fx-border-radius: 0 0 10 10;
+}
+
 /* opaque lane keeps horizontally scrolling cells from showing through the pinned vertical bar */
 .table-scroll-pane .table-view > .virtual-flow > .scroll-bar:vertical {
     -fx-background-color: -bs-background-color;
@@ -3770,6 +3821,11 @@ textfield */
     -fx-font-size: 10.5px;
     -fx-padding: 0 7 0 7;
     -fx-alignment: center;
+}
+
+/* a darker green keeps the white text legible on buy chips */
+.chart-focus.bid .chart-focus-chip {
+    -fx-background-color: derive(-bs-chart-focus, -25%);
 }
 
 .chart-focus-label {
