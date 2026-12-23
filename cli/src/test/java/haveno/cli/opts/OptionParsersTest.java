@@ -1,5 +1,6 @@
 package haveno.cli.opts;
 
+import haveno.cli.CliMain;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -251,13 +252,69 @@ public class OptionParsersTest {
         assertEquals(address, parser.getAddress());
     }
 
+    // takeoffer opt parser tests
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "--offer-hash="})
+    public void testTakeOfferWithoutOfferHashShouldThrowException(String offerHashOpt) {
+        Throwable exception = assertThrows(RuntimeException.class, () -> new TakeOfferOptionParser(Stream.of(
+                PASSWORD_OPT, "takeoffer", "--offer-id=offer", offerHashOpt, "--payment-account-id=account"
+        ).filter(arg -> !arg.isEmpty()).toArray(String[]::new)).parse());
+        assertEquals("no offer hash specified", exception.getMessage());
+    }
+
+    @Test
+    public void testTakeOfferWithOfferHash() {
+        var takeOffer = new TakeOfferOptionParser(new String[]{
+                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--offer-hash=hash", "--payment-account-id=account"
+        }).parse();
+        assertEquals("offer", takeOffer.getOfferId());
+        assertEquals("hash", takeOffer.getOfferHash());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"--amout=0.25, amout", "-cmount=0.25, c"})
+    public void testTakeOfferWithUnrecognizedOptionShouldThrowException(String option, String name) {
+        // an amount which is ignored or read as a challenge would take the full offer
+        Throwable exception = assertThrows(RuntimeException.class, () -> new TakeOfferOptionParser(new String[]{
+                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--offer-hash=hash", "--payment-account-id=account", option
+        }).parse());
+        assertEquals(name + " is not a recognized option", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"--amount=", "--amount", "--amount --challenge=secret"})
+    public void testTakeOfferAmountWithoutValueShouldThrowException(String amountOpts) {
+        Throwable exception = assertThrows(RuntimeException.class, () -> new TakeOfferOptionParser(Stream.concat(
+                Stream.of(PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--offer-hash=hash", "--payment-account-id=account"),
+                Stream.of(amountOpts.split(" "))).toArray(String[]::new)).parse());
+        assertEquals("no amount specified", exception.getMessage());
+    }
+
+    @Test
+    public void testTakeOfferHelp() {
+        assertTrue(new TakeOfferOptionParser(new String[]{PASSWORD_OPT, "takeoffer", "--help"}).parse().isForHelp());
+    }
+
+    // positional argument tests
+
+    @ParameterizedTest
+    @ValueSource(strings = {"--amount 0.25", "amount=0.25", "-- --amount=0.25"})
+    public void testArgumentBesidesMethodNameShouldThrowException(String arguments) {
+        // a dropped amount would take the full offer
+        Throwable exception = assertThrows(RuntimeException.class, () -> CliMain.run(Stream.concat(Stream.of(
+                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--offer-hash=hash", "--payment-account-id=account"
+        ), Stream.of(arguments.split(" "))).toArray(String[]::new)));
+        assertEquals("unexpected argument, give an option value as --option=value", exception.getMessage());
+    }
+
     // xmr amount opt parser tests
 
     @ParameterizedTest
     @ValueSource(strings = {"0.0000000000009", "18446744.073709551616", "9223372.036854775808", "-0.1", "1..5"})
     public void testInvalidXmrAmountsShouldThrowException(String amount) {
         var takeOffer = new TakeOfferOptionParser(new String[]{
-                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--payment-account-id=account", "--amount=" + amount
+                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--offer-hash=hash", "--payment-account-id=account", "--amount=" + amount
         }).parse();
         assertThrows(IllegalArgumentException.class, takeOffer::getAmount);
 
@@ -271,7 +328,7 @@ public class OptionParsersTest {
     @CsvSource({"0, 0", "0.000000000001, 1", "1.234567890123, 1234567890123", "9223372.036854775807, 9223372036854775807"})
     public void testExactXmrAmounts(String amount, long expected) {
         var takeOffer = new TakeOfferOptionParser(new String[]{
-                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--payment-account-id=account", "--amount=" + amount
+                PASSWORD_OPT, "takeoffer", "--offer-id=offer", "--offer-hash=hash", "--payment-account-id=account", "--amount=" + amount
         }).parse();
         assertEquals(expected, takeOffer.getAmount());
 
@@ -290,6 +347,7 @@ public class OptionParsersTest {
             "--market-price-margin=1 --extra-info=terms",
             "--fixed-price=150 --market-price-margin=1 --extra-info=terms --trigger-price=0",
             "--fixed-price=150 --extra-info=terms --trigger-price=100",
+            "--fixed-price=150 --extra-info=terms --curency-code=USD",
             "--market-price-margin=1 --extra-info=terms --trigger-price=",
             "--market-price-margin=1 --extra-info=terms --trigger-price=NaN",
             "--market-price-margin=1 --extra-info=terms --trigger-price=-1",

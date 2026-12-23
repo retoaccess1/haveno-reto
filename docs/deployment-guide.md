@@ -116,7 +116,7 @@ For each seed node:
 > [!note]
 > Replace `<user>` above with the user that will be running the seed node (step 5 above & step 3)
 6. Disconnect and reconnect SSH session or logout and back in.
-7. Run `sudo systemctl start tor`.
+7. Run `sudo systemctl start tor`. A seed node on external tor proves its onion address with the key of its onion service: copy the key to the file which the service file gives with `--hiddenServiceKeyFile`, readable only by the user running the seed node, for example `sudo install -o <user> -m 600 /var/lib/tor/haveno_seednode/hs_ed25519_secret_key /home/<user>/haveno_seednode_key`.
 8. Run `sudo systemctl start haveno-seednode` to start the seednode and also run `sudo systemctl start haveno-seednode2` if you are the very first seed in a new network and copied haveno-seednode2.service to your systemd folder.
 9. Add the `.onion` address from step 2 to `core/src/main/resources/xmr_<network>.seednodes` along with the port specified in the haveno-seednode.service file(s) `(ex: example.onion:2002)`. Be careful to record full addresses correctly.
 10. Update all seed nodes, arbitrators, and user applications for the change to take effect.
@@ -207,7 +207,7 @@ Alternatively, [configure an external Tor](external-tor-usage.md) with
 flag because its network settings are independent of encrypted preferences.
 
 > [!note]
-> * Arbitrators must use a local Monero node with unrestricted RPC in order to submit and flush transactions from the pool.
+> * Arbitrators must use a local Monero node with unrestricted RPC in order to submit and flush transactions from the pool. Do not mine on this node or let traders connect to it.
 > * Arbitrators should remain online as much as possible in order to balance trades and avoid clients spending time trying to contact offline arbitrators. A VPS or dedicated machine running 24/7 is highly recommended.
 > * Remember that for the network to run correctly and people to be able to open and accept trades, at least one arbitrator must be registered on the network.
 > * IMPORTANT: Do not reuse keypairs on multiple arbitrator instances.
@@ -357,7 +357,7 @@ Arbitrators can manually sign payment accounts. First open the desktop UI.
 
 ### Sign payment account after trade is completed
 
-1. Go to Portfolio > History > open trade details > click 'DETAIL DATA' button.
+1. Go to Trades > History > open trade details > click 'DETAIL DATA' button.
 2. Copy the `<witness hash>,<pub key hash>` string for the buyer or seller.
 3. Go to Account > `ctrl + i` > `ctrl + p`.
 5. Paste the buyer or seller's `<witness hash>,<pub key hash>` string.

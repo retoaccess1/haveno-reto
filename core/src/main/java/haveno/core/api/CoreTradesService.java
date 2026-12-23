@@ -34,12 +34,12 @@
 
 package haveno.core.api;
 
+import com.google.common.base.Strings;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
 import haveno.common.handlers.ErrorMessageHandler;
 import haveno.common.handlers.ResultHandler;
 import haveno.core.offer.Offer;
-import haveno.core.offer.OfferDirection;
 import haveno.core.offer.OfferUtil;
 import haveno.core.offer.takeoffer.TakeOfferModel;
 import haveno.core.payment.PaymentAccountUtil;
@@ -48,6 +48,7 @@ import haveno.core.support.messages.ChatMessage;
 import haveno.core.support.traderchat.TradeChatSession;
 import haveno.core.support.traderchat.TraderChatManager;
 import haveno.core.trade.ClosedTradableManager;
+import haveno.core.trade.HavenoUtils;
 import haveno.core.trade.Trade;
 import haveno.core.trade.TradeManager;
 import haveno.core.trade.TradeUtil;
@@ -61,6 +62,7 @@ import static java.lang.String.format;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
@@ -110,11 +112,16 @@ class CoreTradesService {
     void takeOffer(Offer offer,
                    String paymentAccountId,
                    long tradeAmountAsLong,
+                   ResultHandler offerAvailableHandler,
                    Consumer<Trade> resultHandler,
                    ErrorMessageHandler errorMessageHandler) {
         try {
             coreWalletsService.verifyWalletsAreAvailable();
             coreWalletsService.verifyEncryptedWalletIsUnlocked();
+
+            // refuse a passphrase which does not match the offer before it is sent to the maker
+            if (!Objects.equals(offer.getChallengeHash(), HavenoUtils.getChallengeHash(Strings.emptyToNull(offer.getChallenge()))))
+                throw new IllegalArgumentException("passphrase does not match offer " + offer.getId());
 
             var paymentAccount = user.getPaymentAccount(paymentAccountId);
             if (paymentAccount == null)
@@ -132,10 +139,13 @@ class CoreTradesService {
             if (tradeAmount.compareTo(offer.getAmount()) > 0) throw new RuntimeException("Trade amount exceeds offer amount");
             if (tradeAmount.compareTo(offer.getMinAmount()) < 0) throw new RuntimeException("Trade amount is less than minimum offer amount");
 
-            // apply rounding (based on TakeOfferViewModel)
+            // validate the taker's trade limit
             String currencyCode = offer.getCounterCurrencyCode();
-            OfferDirection direction = offer.getOfferPayload().getDirection();
-            BigInteger maxAmount = offer.getAmount().min(offerUtil.getMaxTradeLimit(paymentAccount, currencyCode, direction, offer.hasBuyerAsTakerWithoutDeposit()));
+            BigInteger tradeLimit = offerUtil.getMaxTradeLimit(paymentAccount, currencyCode, offer.getMirroredDirection(), offer.hasBuyerAsTakerWithoutDeposit());
+            if (tradeAmount.compareTo(tradeLimit) > 0) throw new RuntimeException("Trade amount exceeds trade limit of " + HavenoUtils.formatXmr(tradeLimit, true) + " for payment account " + paymentAccountId);
+
+            // apply rounding (based on TakeOfferViewModel)
+            BigInteger maxAmount = offer.getAmount().min(tradeLimit);
             if (offer.getPrice() != null) {
                 if (PaymentMethod.isRoundedForAtmCash(paymentAccount.getPaymentMethod().getId())) {
                     tradeAmount = CoinUtil.getRoundedAtmCashAmount(tradeAmount, offer.getPrice(), offer.getMinAmount(), maxAmount);
@@ -159,6 +169,7 @@ class CoreTradesService {
                     paymentAccountId,
                     useSavingsWallet,
                     coreContext.isApiUser(),
+                    offerAvailableHandler,
                     resultHandler::accept,
                     errorMessageHandler
             );

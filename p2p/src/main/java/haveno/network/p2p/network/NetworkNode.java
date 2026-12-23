@@ -49,6 +49,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -80,6 +81,9 @@ public abstract class NetworkNode implements MessageListener {
     private final NetworkProtoResolver networkProtoResolver;
     @Nullable
     private final BanFilter banFilter;
+    // Proves and verifies onion addresses, set before a Tor node connects or accepts. A localhost node has none.
+    @Nullable
+    volatile OnionAddressAuthentication onionAuthentication;
 
     private final Set<InboundConnection> inBoundConnections = Collections.newSetFromMap(new ConcurrentHashMap<InboundConnection, Boolean>());
     private final Set<MessageListener> messageListeners = Collections.newSetFromMap(new ConcurrentHashMap<MessageListener, Boolean>());
@@ -162,6 +166,10 @@ public abstract class NetworkNode implements MessageListener {
 
                     log.debug("Start create socket to peersNodeAddress {}", peersNodeAddress.getFullAddress());
 
+                    // a node which proves its address knows it in lower case and refuses a proof for another spelling, so that spelling is not dialed
+                    if (onionAuthentication != null && !peersNodeAddress.getHostName().equals(peersNodeAddress.getHostName().toLowerCase(Locale.ROOT)))
+                        throw new IOException("The address is not in lower case: " + peersNodeAddress.getFullAddress());
+
                     Socket socket = createSocket(peersNodeAddress);
                     long duration = System.currentTimeMillis() - startTs;
                     log.info("Socket creation to peersNodeAddress {} took {} ms", peersNodeAddress.getFullAddress(),
@@ -214,7 +222,8 @@ public abstract class NetworkNode implements MessageListener {
                                 connectionListener,
                                 peersNodeAddress,
                                 networkProtoResolver,
-                                banFilter);
+                                banFilter,
+                                onionAuthentication);
 
                         if (log.isDebugEnabled()) {
                             log.debug("\n\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n" +
@@ -503,7 +512,8 @@ public abstract class NetworkNode implements MessageListener {
                 NetworkNode.this,
                 connectionListener,
                 networkProtoResolver,
-                banFilter);
+                banFilter,
+                onionAuthentication);
         server.start();
     }
 

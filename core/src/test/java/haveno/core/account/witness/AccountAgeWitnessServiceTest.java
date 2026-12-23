@@ -251,6 +251,47 @@ public class AccountAgeWitnessServiceTest {
         assertSame(published.getValue(), peer.getAccountAgeWitness());
     }
 
+    @Test
+    public void signerChainDatedBeforeItsAccountIsIgnored() throws CryptoException {
+        long now = System.currentTimeMillis();
+        long day = TimeUnit.DAYS.toMillis(1);
+        ECKey arbitratorKey = new ECKey();
+        KeyPair signer = Sig.generateKeyPair();
+        byte[] signerPubKey = Sig.getPublicKeyBytes(signer.getPublic());
+        byte[] ownerPubKey = Sig.getPublicKeyBytes(publicKey);
+        AccountAgeWitness signerAccount = new AccountAgeWitness(Hash.getRipemd160hash(new byte[]{1}), now - 200 * day);
+        AccountAgeWitness account = new AccountAgeWitness(Hash.getRipemd160hash(new byte[]{2}), now - 10 * day);
+        SignedWitness root = new SignedWitness(SignedWitness.VerificationMethod.ARBITRATOR, signerAccount.getHash(),
+                arbitratorKey.signMessage(Utilities.encodeToHex(signerAccount.getHash())).getBytes(),
+                arbitratorKey.getPubKey(), signerPubKey, now - 100 * day, 1);
+        byte[] signature = Sig.sign(signer.getPrivate(), account.getHash());
+        SignedWitness backdated = new SignedWitness(SignedWitness.VerificationMethod.TRADE, account.getHash(), signature,
+                signerPubKey, ownerPubKey, now - 61 * day, 1);
+        SignedWitness dated = new SignedWitness(SignedWitness.VerificationMethod.TRADE, account.getHash(), signature,
+                signerPubKey, ownerPubKey, account.getDate() - TimeUnit.HOURS.toMillis(1), 1);
+
+        // the account is unknown
+        service.addValidSignerChain(List.of(root, dated), ownerPubKey);
+        assertTrue(signedWitnessService.getSignedWitnessMapValues().isEmpty());
+
+        // the signature is dated before the account existed
+        service.addToMap(account);
+        service.addValidSignerChain(List.of(root, backdated), ownerPubKey);
+        assertTrue(signedWitnessService.getSignedWitnessMapValues().isEmpty());
+
+        // a clock difference between the peers is tolerated
+        service.addValidSignerChain(List.of(root, dated), ownerPubKey);
+        assertEquals(2, signedWitnessService.getSignedWitnessMapValues().size());
+    }
+
+    // an offer's witness hash is text which its maker sets, and every listing of the offer book looks it up
+    @Test
+    public void offerWithMalformedWitnessHashHasNoWitness() {
+        Offer offer = mock(Offer.class);
+        when(offer.getAccountAgeWitnessHashAsHex()).thenReturn(Optional.of("not hex"));
+        assertEquals(Optional.empty(), service.findWitness(offer));
+    }
+
     @Disabled
     @Test
     public void testIsTradeDateAfterReleaseDate() {
@@ -477,6 +518,78 @@ public class AccountAgeWitnessServiceTest {
         assertTrue(service.accountIsSigner(aew2));
         assertFalse(service.accountIsSigner(aew3));
         assertTrue(signedWitnessService.isSignedAccountAgeWitness(aew2));
+    }
+
+    @Test
+    public void takersTradeAmountIsVerifiedByTheAccountsSignedForItsKey() throws CryptoException, IOException {
+        ECKey arbitratorKey = new ECKey();
+        var user1KeyRing = new KeyRing(new KeyStorage(dir1), null, true);
+        var user2KeyRing = new KeyRing(new KeyStorage(dir2), null, true);
+        var user3KeyRing = new KeyRing(new KeyStorage(dir3), null, true);
+        PublicKey key1 = user1KeyRing.getPubKeyRing().getSignaturePubKey();
+        PublicKey key2 = user2KeyRing.getPubKeyRing().getSignaturePubKey();
+        PublicKey key3 = user3KeyRing.getPubKeyRing().getSignaturePubKey();
+        long now = new Date().getTime();
+        var aew1 = new AccountAgeWitness(Hash.getSha256Ripemd160hash(new byte[]{1}), now - TimeUnit.DAYS.toMillis(70));
+        var aew2 = new AccountAgeWitness(Hash.getSha256Ripemd160hash(new byte[]{2}), now - TimeUnit.DAYS.toMillis(35));
+        var aew3 = new AccountAgeWitness(Hash.getSha256Ripemd160hash(new byte[]{3}), now - TimeUnit.DAYS.toMillis(1));
+
+        // the arbitrator signs user1, who signs user2 35 days ago, who signs user3 a day ago
+        service.arbitratorSignAccountAgeWitness(aew1, arbitratorKey, Sig.getPublicKeyBytes(key1), aew1.getDate());
+        signAccountAgeWitness(aew2, key2, aew2.getDate(), user1KeyRing);
+        signAccountAgeWitness(aew3, key3, aew3.getDate(), user2KeyRing);
+
+        Offer offer = mock(Offer.class);
+        when(offer.getCounterCurrencyCode()).thenReturn("EUR");
+        when(offer.getPaymentMethod()).thenReturn(PaymentMethod.SEPA);
+        when(offer.getMirroredDirection()).thenReturn(OfferDirection.BUY);
+        BigInteger maxLimit = PaymentMethod.SEPA.getMaxTradeLimit("EUR");
+        BigInteger halfLimit = maxLimit.divide(BigInteger.TWO);
+        BigInteger unsignedLimit = OfferRestrictions.TOLERATED_SMALL_TRADE_AMOUNT;
+        assertTrue(service.verifyTakersTradeAmount(offer, maxLimit, key1, null));
+        assertTrue(service.verifyTakersTradeAmount(offer, halfLimit, key2, null));
+        assertFalse(service.verifyTakersTradeAmount(offer, halfLimit.add(BigInteger.ONE), key2, null));
+        assertTrue(service.verifyTakersTradeAmount(offer, unsignedLimit, key3, null));
+        assertFalse(service.verifyTakersTradeAmount(offer, unsignedLimit.add(BigInteger.ONE), key3, null));
+
+        // a key without a validly signed account has the limit of an unsigned account
+        assertTrue(service.verifyTakersTradeAmount(offer, unsignedLimit, publicKey, null));
+        assertFalse(service.verifyTakersTradeAmount(offer, unsignedLimit.add(BigInteger.ONE), publicKey, null));
+        signAccountAgeWitness(aew1, publicKey, aew1.getDate(), user3KeyRing);
+        assertFalse(service.verifyTakersTradeAmount(offer, unsignedLimit.add(BigInteger.ONE), publicKey, null));
+
+        // a recent signature for this key cannot borrow another owner's arbitrator signature
+        signAccountAgeWitness(aew1, publicKey, aew3.getDate(), user2KeyRing);
+        assertTrue(signedWitnessService.isSignedAccountAgeWitness(aew1, Sig.getPublicKeyBytes(publicKey)));
+        assertFalse(service.verifyTakersTradeAmount(offer, maxLimit, publicKey, null));
+
+        // two accounts for the same key, with different limits
+        var mature = new AccountAgeWitness(Hash.getSha256Ripemd160hash(new byte[]{4}), now - TimeUnit.DAYS.toMillis(65));
+        signAccountAgeWitness(mature, key2, mature.getDate(), user1KeyRing);
+        assertTrue(service.verifyTakersTradeAmount(offer, maxLimit, key2, null));
+        assertTrue(service.isPeersSignedWitness(aew2, key2));
+        assertTrue(service.verifyTakersTradeAmount(offer, halfLimit, key2, aew2.getHash()));
+        assertFalse(service.verifyTakersTradeAmount(offer, maxLimit, key2, aew2.getHash()));
+        assertTrue(service.verifyTakersTradeAmount(offer, maxLimit, key2, mature.getHash()));
+        assertFalse(service.verifyTakersTradeAmount(offer, maxLimit.add(BigInteger.ONE), key1, aew1.getHash()));
+
+        // only a buyer with chargeback risk is limited
+        when(offer.getPaymentMethod()).thenReturn(PaymentMethod.F2F);
+        assertTrue(service.verifyTakersTradeAmount(offer, maxLimit, publicKey, null));
+        when(offer.getPaymentMethod()).thenReturn(PaymentMethod.SEPA);
+        when(offer.getMirroredDirection()).thenReturn(OfferDirection.SELL);
+        assertTrue(service.verifyTakersTradeAmount(offer, maxLimit, publicKey, null));
+
+        // repairing a signer chain does not sign a payment account
+        when(offer.getMirroredDirection()).thenReturn(OfferDirection.BUY);
+        assertEquals("", service.arbitratorSignOrphanPubKey(arbitratorKey, Sig.getPublicKeyBytes(key3), now));
+        assertFalse(service.verifyTakersTradeAmount(offer, maxLimit, key3, null));
+
+        // a valid signature on data of the wrong length cannot represent a payment account
+        var malformed = new AccountAgeWitness(new byte[32], aew1.getDate());
+        signAccountAgeWitness(malformed, key3, malformed.getDate(), user1KeyRing);
+        assertFalse(service.verifyTakersTradeAmount(offer, maxLimit, key3, null));
+        assertFalse(service.verifyTakersTradeAmount(offer, maxLimit, key3, malformed.getHash()));
     }
 
     private void signAccountAgeWitness(AccountAgeWitness accountAgeWitness,

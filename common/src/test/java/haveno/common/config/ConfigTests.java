@@ -10,6 +10,7 @@ import java.io.PrintWriter;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 import static haveno.common.config.Config.API_BIND_ADDRESS;
 import static haveno.common.config.Config.API_HIDDEN_SERVICE;
@@ -24,6 +25,8 @@ import static haveno.common.config.Config.BANNED_XMR_NODES;
 import static haveno.common.config.Config.CONFIG_FILE;
 import static haveno.common.config.Config.DEFAULT_CONFIG_FILE_NAME;
 import static haveno.common.config.Config.HELP;
+import static haveno.common.config.Config.HIDDEN_SERVICE_ADDRESS;
+import static haveno.common.config.Config.HIDDEN_SERVICE_KEY_FILE;
 import static haveno.common.config.Config.TORRC_FILE;
 import static haveno.common.config.Config.USER_DATA_DIR;
 import static haveno.common.config.Config.USE_LOCALHOST_FOR_P2P;
@@ -39,6 +42,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.emptyString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -250,6 +254,31 @@ public class ConfigTests {
     }
 
     @Test
+    public void whenDefaultLocaleIsTurkish_thenMainnetDirHasNoDotlessI() throws IOException {
+        Locale defaultLocale = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            Config config = configWithOpts(opt(APP_DATA_DIR, createTempDirectory("myapp")));
+            assertEquals("xmr_mainnet", config.storageDir.getParentFile().getName());
+        } finally {
+            Locale.setDefault(defaultLocale);
+        }
+    }
+
+    @Test
+    public void whenDefaultLocaleIsTurkish_thenLowerCaseNetworkIsAccepted() throws IOException {
+        Locale defaultLocale = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            Config config = configWithOpts(opt(APP_DATA_DIR, createTempDirectory("myapp")), opt(BASE_CURRENCY_NETWORK, "xmr_mainnet"));
+            assertEquals(BaseCurrencyNetwork.XMR_MAINNET, config.baseCurrencyNetwork);
+            assertEquals("xmr_mainnet", config.storageDir.getParentFile().getName());
+        } finally {
+            Locale.setDefault(defaultLocale);
+        }
+    }
+
+    @Test
     public void whenAppDataDirCannotBeCreatedThenUncheckedIoExceptionIsThrown() {
         // set a userDataDir that is actually a file so appDataDir cannot be created
         Exception exception = assertThrows(UncheckedIOException.class, () -> {
@@ -286,6 +315,18 @@ public class ConfigTests {
         assertEquals(3201, config.apiHiddenServicePort);
         config = configWithOpts(opt(API_HIDDEN_SERVICE, true), opt(API_PASSWORD, "12345678"), opt(API_PORT, 3201), opt(API_HIDDEN_SERVICE_PORT, 2134));
         assertEquals(2134, config.apiHiddenServicePort);
+    }
+
+    @Test
+    public void whenHiddenServiceAddressIsSet_thenHiddenServiceKeyFileMustBeSet() throws IOException {
+        File keyFile = File.createTempFile("hs_ed25519_secret_key", null);
+        keyFile.deleteOnExit();
+        assertNull(configWithOpts().hiddenServiceKeyFile);
+        assertEquals(keyFile, configWithOpts(opt(HIDDEN_SERVICE_ADDRESS, "static.onion"), opt(HIDDEN_SERVICE_KEY_FILE, keyFile)).hiddenServiceKeyFile);
+        assertEquals("static.onion", configWithOpts(opt(HIDDEN_SERVICE_ADDRESS, "STATIC.onion"), opt(HIDDEN_SERVICE_KEY_FILE, keyFile)).hiddenServiceAddress);
+        assertThrows(ConfigException.class, () -> configWithOpts(opt(HIDDEN_SERVICE_ADDRESS, "static.onion")));
+        assertThrows(ConfigException.class, () -> configWithOpts(opt(HIDDEN_SERVICE_KEY_FILE, keyFile)));
+        assertThrows(ConfigException.class, () -> configWithOpts(opt(HIDDEN_SERVICE_ADDRESS, "static.onion"), opt(HIDDEN_SERVICE_KEY_FILE, new File(keyFile + ".missing"))));
     }
 
     @Test

@@ -21,15 +21,22 @@ import haveno.common.app.Capabilities;
 import haveno.common.app.Capability;
 import haveno.common.config.Config;
 import haveno.common.util.Utilities;
+import haveno.core.monetary.Price;
+import haveno.core.monetary.Volume;
 import haveno.core.payment.payload.PaymentMethod;
 import haveno.core.trade.HavenoUtils;
+import haveno.core.util.VolumeUtil;
+import haveno.core.xmr.wallet.Restrictions;
 
 import java.math.BigInteger;
 import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 public class OfferRestrictions {
+    private static final Pattern OFFER_ID = Pattern.compile("[a-zA-Z0-9]{5,8}-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-[0-9]{1,10}");
+
     // The date when traders who have not upgraded to a Tor v3 Node Address cannot take offers and their offers become
     // invisible.
     private static final Date REQUIRE_TOR_NODE_ADDRESS_V3_DATE = Utilities.getUTCDate(2021, GregorianCalendar.AUGUST, 15);
@@ -38,10 +45,29 @@ public class OfferRestrictions {
         return new Date().after(REQUIRE_TOR_NODE_ADDRESS_V3_DATE) && Config.baseCurrencyNetwork().isMainnet();
     }
 
+    public static boolean isValidOfferId(String id) {
+        return id != null && OFFER_ID.matcher(id).matches();
+    }
+
     public static boolean isValidMarketPriceMargin(OfferDirection direction, double margin) {
         if (direction == OfferDirection.BUY) return margin >= -1 && margin < 1;
         if (direction == OfferDirection.SELL) return margin > -1 && margin <= 1;
         return false;
+    }
+
+    // amounts must be in range, and at a fixed price they must give a positive trade volume
+    public static boolean hasValidAmounts(OfferPayload offerPayload) {
+        if (offerPayload.getMinAmount() < Restrictions.getMinTradeAmount().longValueExact() || offerPayload.getMinAmount() > offerPayload.getAmount()) return false;
+        if (offerPayload.isUseMarketBasedPrice()) return true;
+        try {
+            Offer offer = new Offer(offerPayload);
+            Price price = offer.getPrice();
+            Volume minVolume = VolumeUtil.getAdjustedVolume(price.getVolumeByAmount(offer.getMinAmount()), offerPayload.getPaymentMethodId());
+            Volume volume = VolumeUtil.getAdjustedVolume(price.getVolumeByAmount(offer.getAmount()), offerPayload.getPaymentMethodId());
+            return minVolume.getValue() > 0 && volume.getValue() > 0;
+        } catch (IllegalArgumentException | ArithmeticException e) {
+            return false;
+        }
     }
 
     // signed accounts only protect against chargebacks, so takers can only be required to have one on sell offers with chargeback risk

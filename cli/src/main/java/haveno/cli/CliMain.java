@@ -84,6 +84,7 @@ import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import static haveno.cli.CurrencyFormat.formatMarketPrice;
@@ -242,6 +243,10 @@ public class CliMain {
             return;
         }
 
+        // an argument besides the method name is no option, such as a value detached from its option
+        if (nonOptionArgs.size() > 1)
+            throw new IllegalArgumentException("unexpected argument, give an option value as --option=value");
+
         var host = options.valueOf(hostOpt);
         var port = options.valueOf(portOpt);
         var password = options.valueOf(passwordOpt);
@@ -359,7 +364,7 @@ public class CliMain {
                         return;
                     }
                     var backupFile = opts.getBackupFile().isEmpty()
-                            ? format("haveno-account-backup_%d.zip", new Date().getTime())
+                            ? format(Locale.ROOT, "haveno-account-backup_%d.zip", new Date().getTime())
                             : opts.getBackupFile();
                     Path path = Paths.get(backupFile);
                     Path temporary = null;
@@ -723,10 +728,14 @@ public class CliMain {
                         return;
                     }
                     var offerId = opts.getOfferId();
+                    var offerHash = opts.getOfferHash();
                     var paymentAccountId = opts.getPaymentAccountId();
                     var amount = opts.getAmount();
                     var challenge = opts.getChallenge();
-                    var trade = client.takeOffer(offerId, paymentAccountId, amount, challenge);
+                    // a daemon which does not list the hash of an offer does not check it either
+                    if (!offerHash.equalsIgnoreCase(client.getOffer(offerId).getOfferPayloadHash()))
+                        throw new IllegalStateException(format("offer with id '%s' is not listed with the given hash", offerId));
+                    var trade = client.takeOffer(offerId, offerHash, paymentAccountId, amount, challenge);
                     out.printf("trade %s successfully taken%n", trade.getTradeId());
                     return;
                 }
@@ -758,7 +767,7 @@ public class CliMain {
                             ? client.getOpenTrades()
                             : client.getTradeHistory(category);
                     if (trades.isEmpty()) {
-                        out.printf("no %s trades found%n", category.name().toLowerCase());
+                        out.printf("no %s trades found%n", category.name().toLowerCase(Locale.ROOT));
                     } else {
                         var tableType = category.equals(OPEN)
                                 ? OPEN_TRADES_TBL
@@ -864,7 +873,7 @@ public class CliMain {
                     }
                     var paymentMethodId = opts.getPaymentMethodId();
                     String jsonString = client.getPaymentAcctFormAsJson(paymentMethodId);
-                    File jsonFile = saveFileToDisk(paymentMethodId.toLowerCase(),
+                    File jsonFile = saveFileToDisk(paymentMethodId.toLowerCase(Locale.ROOT),
                             ".json",
                             jsonString);
                     out.printf("payment account form %s%nsaved to %s%n",
@@ -1200,10 +1209,10 @@ public class CliMain {
         // TODO if we use const type for enum we need add some mapping.  Even if we don't
         //  change now it is handy to have flexibility in case we change internal code
         //  and don't want to break user commands.
-        return Method.valueOf(methodName.toLowerCase());
+        return Method.valueOf(methodName.toLowerCase(Locale.ROOT));
     }
 
-    private static final SimpleDateFormat DATE_FORMAT_ISO_8601 = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
+    private static final SimpleDateFormat DATE_FORMAT_ISO_8601 = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
 
     private static String formatTimestamp(long timestamp) {
         DATE_FORMAT_ISO_8601.setTimeZone(getTimeZone("UTC"));
@@ -1400,14 +1409,14 @@ public class CliMain {
             stream.format(rowFormat, "", "--currency-code=<currency-code> \\", "");
             stream.format(rowFormat, "", "--amount=<xmr-amount> \\", "");
             stream.format(rowFormat, "", "[--min-amount=<min-xmr-amount>] \\", "");
-            stream.format(rowFormat, "", "--fixed-price=<price> | --market-price-margin=<percent> \\", "");
-            stream.format(rowFormat, "", "--security-deposit=<percent> \\", "");
+            stream.format(rowFormat, "", "--fixed-price=<price> | --market-price-margin=<fraction> \\", "");
+            stream.format(rowFormat, "", "--security-deposit=<fraction> \\", "");
             stream.format(rowFormat, "", "[--trigger-price=<price>] \\", "");
             stream.format(rowFormat, "", "[--reserve-exact-amount=<true|false>] \\", "");
             stream.format(rowFormat, "", "[--extra-info=<\"extra info\">]", "");
             stream.println();
             stream.format(rowFormat, editoffer.name(), "--offer-id=<offer-id> \\", "Replace offer pricing, trigger, and own terms");
-            stream.format(rowFormat, "", "--fixed-price=<price> | --market-price-margin=<percent> \\", "");
+            stream.format(rowFormat, "", "--fixed-price=<price> | --market-price-margin=<fraction> \\", "");
             stream.format(rowFormat, "", "[--trigger-price=<price>] \\", "Required for market pricing; 0 disables");
             stream.format(rowFormat, "", "[--payment-account-id=<payment-account-id>] \\", "");
             stream.format(rowFormat, "", "--extra-info=<\"offer terms\">", "");
@@ -1429,6 +1438,7 @@ public class CliMain {
             stream.format(rowFormat, "", "--currency-code=<currency-code>", "");
             stream.println();
             stream.format(rowFormat, takeoffer.name(), "--offer-id=<offer-id> \\", "Take offer with id");
+            stream.format(rowFormat, "", "--offer-hash=<offer-hash> \\", "");
             stream.format(rowFormat, "", "--payment-account-id=<payment-account-id> \\", "");
             stream.format(rowFormat, "", "[--amount=<xmr-amount>] \\", "");
             stream.format(rowFormat, "", "[--challenge=<passphrase>]", "");

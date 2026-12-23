@@ -22,6 +22,7 @@ import haveno.common.util.Tuple3;
 import haveno.common.util.Utilities;
 import haveno.core.account.witness.AccountAgeWitness;
 import haveno.core.account.witness.AccountAgeWitnessService;
+import haveno.core.locale.Country;
 import haveno.core.locale.CurrencyUtil;
 import haveno.core.locale.TraditionalCurrency;
 import haveno.core.locale.Res;
@@ -58,6 +59,7 @@ import javafx.util.StringConverter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.concurrent.TimeUnit;
 
@@ -113,6 +115,14 @@ public abstract class PaymentMethodForm {
         });
         currencyComboBox.setOnAction(e -> {
             paymentAccount.setSingleTradeCurrency(currencyComboBox.getSelectionModel().getSelectedItem());
+            updateFromInputs();
+        });
+    }
+
+    // searchable, for a long list of currencies
+    protected void addSearchableTradeCurrencyComboBox(Collection<? extends TradeCurrency> currencies) {
+        currencyComboBox = GUIUtil.addSearchableTradeCurrencyComboBox(gridPane, ++gridRow, currencies, tradeCurrency -> {
+            paymentAccount.setSingleTradeCurrency(tradeCurrency);
             updateFromInputs();
         });
     }
@@ -266,8 +276,22 @@ public abstract class PaymentMethodForm {
         }
     }
 
+    void setDefaultTradeCurrency(Country country) {
+        currencyComboBox.setDisable(country == null);
+        if (country == null) {
+            currencyComboBox.setValue(null);
+            paymentAccount.getTradeCurrencies().clear();
+            paymentAccount.setSelectedTradeCurrency(null);
+            updateAllInputsValid();
+        } else {
+            TradeCurrency currency = CurrencyUtil.getCurrencyByCountryCode(country.code);
+            paymentAccount.setSingleTradeCurrency(currency);
+            currencyComboBox.getSelectionModel().select(currency);
+        }
+    }
+
     void applyTradeCurrency(TradeCurrency tradeCurrency, TraditionalCurrency defaultCurrency) {
-        if (!defaultCurrency.equals(tradeCurrency)) {
+        if (!defaultCurrency.equals(tradeCurrency) && !tradeCurrency.equals(paymentAccount.getSingleTradeCurrency())) {
             new Popup().warning(Res.get("payment.foreign.currency"))
                     .actionButtonText(Res.get("shared.yes"))
                     .onAction(() -> {
@@ -275,7 +299,10 @@ public abstract class PaymentMethodForm {
                         autoFillNameTextField();
                     })
                     .closeButtonText(Res.get("payment.restore.default"))
-                    .onClose(() -> currencyComboBox.getSelectionModel().select(defaultCurrency))
+                    .onClose(() -> {
+                        currencyComboBox.getSelectionModel().select(defaultCurrency);
+                        applyTradeCurrency(defaultCurrency, defaultCurrency);
+                    })
                     .show();
         } else {
             paymentAccount.setSingleTradeCurrency(tradeCurrency);

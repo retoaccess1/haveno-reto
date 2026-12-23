@@ -34,11 +34,8 @@
 
 package haveno.core.trade.protocol.tasks;
 
-import com.google.common.base.Charsets;
-
 import haveno.common.Timer;
 import haveno.common.UserThread;
-import haveno.common.crypto.Sig;
 import haveno.common.taskrunner.TaskRunner;
 import haveno.core.account.sign.SignedWitness;
 import haveno.core.account.witness.AccountAgeWitnessService;
@@ -159,7 +156,7 @@ public abstract class SellerSendPaymentReceivedMessage extends SendMailboxMessag
             // sign message
             try {
                 String messageAsJson = JsonUtil.objectToJson(message);
-                byte[] sig = Sig.sign(processModel.getP2PService().getKeyRing().getSignatureKeyPair().getPrivate(), messageAsJson.getBytes(Charsets.UTF_8));
+                byte[] sig = HavenoUtils.sign(processModel.getP2PService().getKeyRing(), HavenoUtils.getPaymentReceivedSignaturePayload(trade, messageAsJson));
                 message.setSellerSignature(sig);
                 getReceiver().setPaymentReceivedMessage(message);
                 trade.requestPersistence();

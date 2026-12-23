@@ -18,6 +18,7 @@ monero-java = "0.8.66"
 httpclient5 = "5.6.4"
 httpcore5 = "5.4.3"
 hamcrest = "3.0"
+i2p = "2.14.1"
 commons-io = "2.22.0"
 jackson = "2.21.7"
 jacksonAnnotations = "2.21"
@@ -34,8 +35,8 @@ commons-lang3 = "3.20.0"
 logback = "1.5.38"
 lombok = "1.18.46"
 mockito = "5.23.0"
-# Tor browser version 16.0.3 and tor binary version: 0.4.9.17
-netlayer = "bedaba080a"
+# Tor browser version 16.0.4 and tor binary version: 0.4.9.18
+netlayer = "763c3ea3bf"
 protobuf = "4.35.0"
 pushy = "0.15.4"
 slf4j = "2.0.18"
@@ -44,13 +45,14 @@ zxing = "3.5.4"
 checkstyle = "13.4.2"
 jacoco = "0.8.14"
 java = "21"
-haveno-desktop = "1.14.0-SNAPSHOT"
+haveno-desktop = "1.15.0-SNAPSHOT"
 
 # JavaFX, protoc and protoc-gen-grpc-java have no [libraries] entries: they need per-platform
 # classifiers or raw coordinate strings, so build.gradle reads their versions straight from [versions].
 
 [libraries]
 bcpg-jdk18on = { module = "org.bouncycastle:bcpg-jdk18on", version.ref = "bc" }
+bcprov-jdk18on = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bc" }
 bitcoinj = { module = "com.github.bisq-network:bitcoinj", version.ref = "bitcoinj" }
 commons-codec = { module = "commons-codec:commons-codec", version.ref = "codec" }
 commons-csv = { module = "org.apache.commons:commons-csv", version.ref = "commons-csv" }
@@ -75,6 +77,7 @@ guice = { module = "com.google.inject:guice", version.ref = "guice" }
 hamcrest = { module = "org.hamcrest:hamcrest", version.ref = "hamcrest" }
 httpclient5 = { module = "org.apache.httpcomponents.client5:httpclient5", version.ref = "httpclient5" }
 httpcore5 = { module = "org.apache.httpcomponents.core5:httpcore5", version.ref = "httpcore5" }
+i2p = { module = "net.i2p:i2p", version.ref = "i2p" }
 jackson-annotations = { module = "com.fasterxml.jackson.core:jackson-annotations", version.ref = "jacksonAnnotations" }
 jackson-core = { module = "com.fasterxml.jackson.core:jackson-core", version.ref = "jackson" }
 jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }

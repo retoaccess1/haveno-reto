@@ -19,6 +19,7 @@ package haveno.core.trade;
 
 import com.google.common.base.CaseFormat;
 import com.google.common.base.Charsets;
+import com.google.common.primitives.Bytes;
 
 import common.utils.GenUtils;
 import haveno.common.config.Config;
@@ -36,6 +37,7 @@ import haveno.core.api.XmrConnectionService;
 import haveno.core.app.HavenoSetup;
 import haveno.core.locale.CurrencyUtil;
 import haveno.core.offer.OfferPayload;
+import haveno.core.offer.OfferRestrictions;
 import haveno.core.offer.OpenOfferManager;
 import haveno.core.payment.payload.MoneyBeamAccountPayload;
 import haveno.core.payment.payload.PaymentAccountPayload;
@@ -174,7 +176,7 @@ public class HavenoUtils {
     private static final long CENTINEROS_AU_MULTIPLIER = 10000;
     private static final BigInteger XMR_AU_MULTIPLIER = new BigInteger("1000000000000");
     public static final DecimalFormat XMR_FORMATTER = new DecimalFormat("##############0.000000000000", DECIMAL_FORMAT_SYMBOLS);
-    public static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("dd-MM-yyyy HH:mm:ss");
+    public static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.ROOT);
     private static List<String> bip39Words = new ArrayList<String>();
 
     // shared references TODO: better way to share references?
@@ -431,7 +433,7 @@ public class HavenoUtils {
         if (challenge == null) return null;
 
         // tokenize passphrase
-        String[] words = challenge.toLowerCase().split(" ");
+        String[] words = challenge.toLowerCase(Locale.ROOT).split(" ");
 
         // collect up to first 4 letters of each word, which are unique in bip39
         List<String> prefixes = new ArrayList<String>();
@@ -439,6 +441,12 @@ public class HavenoUtils {
 
         // hash the result
         return Base64.encode(Hash.getSha256Hash(String.join(" ", prefixes).getBytes()));
+    }
+
+    // the taker signs the offer id as a nonce, so it must never be a serialized trade message
+    public static byte[] signOfferId(KeyRing keyRing, String offerId) {
+        if (!OfferRestrictions.isValidOfferId(offerId)) throw new IllegalArgumentException("Invalid offer id");
+        return sign(keyRing, offerId);
     }
 
     public static byte[] sign(KeyRing keyRing, String message) {
@@ -518,23 +526,36 @@ public class HavenoUtils {
      */
     public static void verifyPaymentSentMessage(Trade trade, PaymentSentMessage message) {
 
-        // remove signature from message
-        byte[] signature = message.getBuyerSignature();
-        message.setBuyerSignature(null);
-
-        // get unsigned message as json string
-        String unsignedMessageAsJson = JsonUtil.objectToJson(message);
-
-        // replace signature
-        message.setBuyerSignature(signature);
-
-        // verify signature
-        if (!isSignatureValid(trade.getBuyer().getPubKeyRing(), unsignedMessageAsJson, signature)) {
+        // verify signature, which before v1.15 was made over the message alone
+        String messageAsJson = JsonUtil.objectToJson(message);
+        boolean isSignedForContract = trade.getContractHash() != null && isSignatureValid(trade.getBuyer().getPubKeyRing(),
+                getPaymentSentSignaturePayload(trade, messageAsJson), message.getBuyerSignature());
+        if (!isSignedForContract && !isSignatureValid(trade.getBuyer().getPubKeyRing(), messageAsJson, message.getBuyerSignature())) {
             throw new IllegalArgumentException("The buyer signature is invalid for the " + message.getClass().getSimpleName() + " for " + trade.getClass().getSimpleName() + " " + trade.getId());
         }
 
         // verify trade id
         if (!trade.getId().equals(message.getOfferId())) throw new IllegalArgumentException("The " + message.getClass().getSimpleName() + " has the wrong trade id, expected " + trade.getId() + " but was " + message.getOfferId());
+    }
+
+    // payload a trader signs for a payment message: bound to the contract and the message without signature,
+    // with a prefix impossible in UTF-8 text so the signature is valid for nothing else the key signs
+    private static byte[] getPaymentSignaturePayload(String label, Trade trade, String messageAsJson) {
+        return Bytes.concat(new byte[]{(byte) 0xff}, label.getBytes(StandardCharsets.US_ASCII), trade.getContractHash(), Hash.getSha256Hash(messageAsJson));
+    }
+
+    public static byte[] getPaymentSentSignaturePayload(Trade trade, String messageAsJson) {
+        return getPaymentSignaturePayload("Haveno:PaymentSent:v1", trade, messageAsJson);
+    }
+
+    public static byte[] getPaymentReceivedSignaturePayload(Trade trade, String messageAsJson) {
+        return getPaymentSignaturePayload("Haveno:PaymentReceived:v1", trade, messageAsJson);
+    }
+
+    // whether the seller signed the message for the trade's contract, which a signature made before v1.15 does not
+    public static boolean isPaymentReceivedMessageSignedForContract(Trade trade, PaymentReceivedMessage message) {
+        return trade.getContractHash() != null && isSignatureValid(trade.getSeller().getPubKeyRing(),
+                getPaymentReceivedSignaturePayload(trade, JsonUtil.objectToJson(message)), message.getSellerSignature());
     }
 
     /**
@@ -546,18 +567,9 @@ public class HavenoUtils {
      */
     public static void verifyPaymentReceivedMessage(Trade trade, PaymentReceivedMessage message) {
 
-        // remove signature from message
-        byte[] signature = message.getSellerSignature();
-        message.setSellerSignature(null);
-
-        // get unsigned message as json string
-        String unsignedMessageAsJson = JsonUtil.objectToJson(message);
-
-        // replace signature
-        message.setSellerSignature(signature);
-
-        // verify signature
-        if (!isSignatureValid(trade.getSeller().getPubKeyRing(), unsignedMessageAsJson, signature)) {
+        // verify signature, which before v1.15 was made over the message alone with the buyer signature it nests
+        if (!isPaymentReceivedMessageSignedForContract(trade, message) &&
+                !isSignatureValid(trade.getSeller().getPubKeyRing(), JsonUtil.objectToJsonWithBuyerSignature(message), message.getSellerSignature())) {
             throw new IllegalArgumentException("The seller signature is invalid for the " + message.getClass().getSimpleName() + " for " + trade.getClass().getSimpleName() + " " + trade.getId());
         }
 
@@ -724,7 +736,11 @@ public class HavenoUtils {
     }
 
     public static boolean isTxNotPossible(Throwable t) {
-        return t.getMessage() != null && t.getMessage().toLowerCase().contains("tx not possible");
+        return isTxNotPossible(t.getMessage());
+    }
+
+    public static boolean isTxNotPossible(String message) {
+        return message != null && message.toLowerCase().contains("tx not possible");
     }
 
     public static boolean isTransactionRejected(Throwable t) {

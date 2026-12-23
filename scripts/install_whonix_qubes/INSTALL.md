@@ -153,7 +153,7 @@ $ printf 'haveno-Haveno.desktop' | qvm-appmenus --set-whitelist – haveno
 <p style="text-align: center;">Example:</p>
 
 ```shell
-% sudo bash QubesIncoming/dispXXXX/1.0-haveno-templatevm.sh "https://github.com/havenoexample/haveno-example/releases/download/1.14.0/haveno-v1.14.0-linux-x86_64-installer.deb" "ABAF11C65A2970B130ABE3C479BE3E4300411886"
+% sudo bash QubesIncoming/dispXXXX/1.0-haveno-templatevm.sh "https://github.com/havenoexample/haveno-example/releases/download/1.15.0/haveno-v1.15.0-linux-x86_64-installer.deb" "ABAF11C65A2970B130ABE3C479BE3E4300411886"
 ```
 
 #### *TemplateVM Using Precompiled Package From `git` Repository (CLI)*
@@ -215,8 +215,23 @@ $ printf 'haveno-Haveno.desktop' | qvm-appmenus --set-whitelist – haveno
 <p style="text-align: center;"><em>Above are dummy URLS which MUST be replaced with actual working URLs</em></p>
 
 ###### Verify & Install Package File
+Run this block as root in the same shell where you set `KEY_SEARCH` to the full primary key fingerprint for your network.
+
 ```shell
-# if gpg --digest-algo SHA256 --verify /tmp/haveno.deb.sig >/dev/null 2>&1; then printf $'PACKAGE file has a VALID signature!\n' && mkdir -p /usr/share/desktop-directories && apt install -y /tmp/haveno*.deb; else printf $'PACKAGE failed signature check\n' && sleep 5 && exit 1; fi
+if gpg_status=$(gpg --batch --trust-model pgp --status-fd 1 --digest-algo SHA256 --verify /tmp/haveno.deb.sig /tmp/haveno.deb) &&
+    awk -v expected="${KEY_SEARCH// /}" '
+        $1 != "[GNUPG:]" { next }
+        $2 == "NEWSIG" { signatures++ }
+        $2 == "REVKEYSIG" || $2 == "KEYREVOKED" { revoked++ }
+        $2 == "VALIDSIG" && NF >= 12 && $12 == toupper(expected) { matched++ }
+        END { exit (!signatures || revoked || matched != signatures) }
+    ' <<< "${gpg_status}"; then
+    mkdir -p /usr/share/desktop-directories && apt install -y /tmp/haveno.deb
+else
+    echo "Package signature verification failed for the expected key: $KEY_SEARCH"
+    sleep 5
+    exit 1
+fi
 ```
 
 ###### Verify Jar

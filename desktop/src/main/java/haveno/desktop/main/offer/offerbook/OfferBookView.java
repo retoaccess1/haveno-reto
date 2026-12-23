@@ -35,6 +35,7 @@ import haveno.core.offer.OfferDirection;
 import haveno.core.offer.OfferFilterService;
 import haveno.core.offer.OfferRestrictions;
 import haveno.core.offer.OpenOffer;
+import haveno.core.payment.CustomPaymentMethodUtil;
 import haveno.core.payment.PaymentAccount;
 import haveno.core.payment.payload.PaymentMethod;
 import haveno.core.trade.HavenoUtils;
@@ -244,6 +245,7 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
         filterInputField.setPrefWidth(80);
         filterInputField.setMaxWidth(160);
         filterInputField.getStyleClass().add("input-with-border");
+        filterInputField.textProperty().addListener((observable, oldValue, newValue) -> model.onFilterKeyTyped(newValue));
         HBox.setHgrow(filterInputField, Priority.ALWAYS); // shares spare width with the create offer button and gives it up before the filters shrink
 
         HBox.setHgrow(createOfferVBox, Priority.ALWAYS); // widens the button along with the search field, then keeps it at the right
@@ -522,10 +524,6 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
                 GUIUtil.updateFilterPlaceholder(tableView, hides));
 
         model.priceFeedService.updateCounterProperty().addListener(priceFeedUpdateCounterListener);
-
-        filterInputField.setOnKeyTyped(event -> {
-            model.onFilterKeyTyped(filterInputField.getText());
-        });
     }
 
     private void updateCurrencyCellFactory() {
@@ -716,7 +714,6 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
         if (findItem(model.getOfferList(), offer) == null && findItem(model.offerBook.getOfferBookListItems(), offer) != null) {
             if (model.isMyOffer(offer)) model.preferences.setShowOwnOffersInOfferBook(true);
             filterInputField.clear();
-            model.onFilterKeyTyped("");
             model.onSetPaymentMethod(model.getShowAllEntryForPaymentMethod());
             updatePaymentMethodComboBoxEditor();
             updateSigningStateColumn();
@@ -892,12 +889,23 @@ abstract public class OfferBookView<R extends GridPane, M extends OfferBookViewM
     }
 
     private void openPopupForMissingAccountSetup(Offer offer) {
+        // no account can match an offer of the custom payment method without a valid name
+        if (offer.isCustomPaymentMethod() && offer.getCustomPaymentMethodName().isEmpty()) {
+            new Popup().warning(Res.get("payment.custom.offerWithoutValidName")).show();
+            return;
+        }
+
         String headline = Res.get("offerbook.warning.noMatchingAccount.headline");
+        String message = offer.isCustomPaymentMethod()
+                ? CustomPaymentMethodUtil.findSupportedPaymentMethod(offer.getCustomPaymentMethodName())
+                        .map(method -> Res.get("payment.custom.noMatchingAccount.nowSupported", method.getDisplayString()))
+                        .orElseGet(() -> Res.get("payment.custom.noMatchingAccount"))
+                : Res.get("offerbook.warning.noMatchingAccount.msg");
 
         var accountViewClass = offer.isTraditionalOffer() ? TraditionalAccountsView.class : CryptoAccountsView.class;
 
         new Popup().headLine(headline)
-                .instruction(Res.get("offerbook.warning.noMatchingAccount.msg"))
+                .instruction(message)
                 .actionButtonTextWithGoTo("mainView.menu.account")
                 .onAction(() -> {
                     navigation.setReturnPath(navigation.getCurrentPath());

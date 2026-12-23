@@ -51,6 +51,7 @@ public final class PaymentReceivedMessage extends TradeMailboxMessage {
     private final SignedWitness buyerSignedWitness;
     @Nullable
     private final PaymentSentMessage paymentSentMessage;
+    @JsonExclude
     @Setter
     @Nullable
     private byte[] sellerSignature;

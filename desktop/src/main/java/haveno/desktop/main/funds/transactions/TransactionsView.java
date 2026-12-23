@@ -160,7 +160,7 @@ public class TransactionsView extends ActivatableView<VBox, Void> {
         amountColumn.setGraphic(new AutoTooltipLabel(Res.get("shared.amountWithCur", Res.getBaseCurrencyCode())));
         txFeeColumn.setGraphic(new AutoTooltipLabel(Res.get("shared.txFee", Res.getBaseCurrencyCode())));
         confidenceColumn.setGraphic(new AutoTooltipLabel(Res.get("shared.confirmations", Res.getBaseCurrencyCode())));
-        memoColumn.setGraphic(new AutoTooltipLabel(Res.get("funds.tx.memo")));
+        memoColumn.setGraphic(new AutoTooltipLabel(Res.get("funds.withdrawal.sent.note")));
 
         tableView.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         busyAnimation = new BusyAnimation(false);
@@ -312,7 +312,7 @@ public class TransactionsView extends ActivatableView<VBox, Void> {
                             numItems.setVisible(true);
                             exportButton.setDisable(false);
                             // hide the memo column when no transaction has a memo
-                            memoColumn.setVisible(snapshot.stream().anyMatch(item -> item.getMemo() != null && !item.getMemo().isEmpty()));
+                            memoColumn.setVisible(snapshot.stream().anyMatch(item -> item.getMemo() != null && !item.getMemo().isBlank()));
                         });
                     }
                 } catch (Exception e) {
@@ -549,11 +549,11 @@ public class TransactionsView extends ActivatableView<VBox, Void> {
                             public void updateItem(final TransactionsListItem item, boolean empty) {
                                 super.updateItem(item, empty);
 
-                                if (item != null && !empty) {
-                                    String memo = item.getMemo();
-                                    String firstLine = memo == null ? "" : memo.split("\\R", 2)[0];
-                                    setText(firstLine + (memo != null && firstLine.length() < memo.length() ? "…" : ""));
-                                    setTooltip(memo == null || memo.isEmpty() ? null : new Tooltip(memo));
+                                if (item != null && !empty && item.getMemo() != null) {
+                                    String memo = item.getMemo().strip();
+                                    String firstLine = memo.split("\\R", 2)[0];
+                                    setText(firstLine.length() < memo.length() ? firstLine + "…" : firstLine);
+                                    setTooltip(memo.isEmpty() ? null : new Tooltip(memo));
                                 } else {
                                     setText(null);
                                     setTooltip(null);

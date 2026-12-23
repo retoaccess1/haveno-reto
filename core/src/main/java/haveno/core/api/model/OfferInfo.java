@@ -18,9 +18,13 @@
 package haveno.core.api.model;
 
 import haveno.common.Payload;
+import haveno.common.util.Utilities;
+import haveno.core.account.witness.AccountAgeWitness;
+import haveno.core.account.witness.AccountAgeWitnessService;
 import haveno.core.api.model.builder.OfferInfoBuilder;
 import haveno.core.locale.CountryUtil;
 import haveno.core.monetary.Price;
+import haveno.core.monetary.Volume;
 import haveno.core.offer.Offer;
 import haveno.core.offer.OpenOffer;
 import lombok.EqualsAndHashCode;
@@ -85,6 +89,12 @@ public class OfferInfo implements Payload {
     private final List<String> acceptedCountryCodes;
     private final String acceptedCountriesString;
     private final String city;
+    private final String customPaymentMethodName;
+    @Nullable
+    private final String offerPayloadHash;
+    private final long accountAgeWitnessDate;
+    @Nullable
+    private final String accountSignState;
 
     public OfferInfo(OfferInfoBuilder builder) {
         this.id = builder.getId();
@@ -125,20 +135,30 @@ public class OfferInfo implements Payload {
         this.acceptedCountryCodes = builder.getAcceptedCountryCodes();
         this.acceptedCountriesString = builder.getAcceptedCountriesString();
         this.city = builder.getCity();
+        this.customPaymentMethodName = builder.getCustomPaymentMethodName();
+        this.offerPayloadHash = builder.getOfferPayloadHash();
+        this.accountAgeWitnessDate = builder.getAccountAgeWitnessDate();
+        this.accountSignState = builder.getAccountSignState();
     }
 
-    public static OfferInfo toOfferInfo(Offer offer) {
-        return toOfferInfo(offer, false);
-    }
-
-    public static OfferInfo toOfferInfo(Offer offer, boolean isMyOffer) {
-        return getBuilder(offer)
-                .withIsMyOffer(isMyOffer)
+    public static OfferInfo toOfferInfo(Offer offer, AccountAgeWitnessService accountAgeWitnessService) {
+        return getBuilder(offer, accountAgeWitnessService)
                 .withIsActivated(true)
+                .withOfferPayloadHash(Utilities.encodeToHex(offer.getOfferPayloadHash()))
                 .build();
     }
 
-    public static OfferInfo toMyOfferInfo(OpenOffer openOffer) {
+    public static OfferInfo toOfferInfo(Offer offer, boolean isMyOffer) {
+        // the payload caches its hash, and the payload of an own offer can still change
+        String offerPayloadHash = isMyOffer ? null : Utilities.encodeToHex(offer.getOfferPayloadHash());
+        return getBuilder(offer)
+                .withIsMyOffer(isMyOffer)
+                .withIsActivated(true)
+                .withOfferPayloadHash(offerPayloadHash)
+                .build();
+    }
+
+    public static OfferInfo toMyOfferInfo(OpenOffer openOffer, AccountAgeWitnessService accountAgeWitnessService) {
         // An OpenOffer is always my offer.
         var offer = openOffer.getOffer();
         var currencyCode = offer.getCounterCurrencyCode();
@@ -149,7 +169,7 @@ public class OfferInfo implements Payload {
         var preciseTriggerPrice = optionalTriggerPrice
                 .map(value -> reformatMarketPrice(value.toPlainString(), currencyCode))
                 .orElse("0");
-        return getBuilder(offer)
+        return getBuilder(offer, accountAgeWitnessService)
                 .withTriggerPrice(preciseTriggerPrice)
                 .withState(openOffer.getState().name())
                 .withIsActivated(isActivated)
@@ -160,16 +180,27 @@ public class OfferInfo implements Payload {
                 .build();
     }
 
+    // only the offer calls look up the account age witness, so a trade update does not depend on it
+    private static OfferInfoBuilder getBuilder(Offer offer, AccountAgeWitnessService accountAgeWitnessService) {
+        Optional<AccountAgeWitness> witness = accountAgeWitnessService.findWitness(offer);
+        return getBuilder(offer)
+                .withAccountAgeWitnessDate(witness.map(AccountAgeWitness::getDate).orElse(0L))
+                .withAccountSignState(witness.map(accountAgeWitnessService::getSignState).map(Enum::name).orElse(null));
+    }
+
     private static OfferInfoBuilder getBuilder(Offer offer) {
         // OfferInfo protos are passed to API client, and some field
         // values are converted to displayable, unambiguous form.
         var currencyCode = offer.getCounterCurrencyCode();
         Price price = offer.getPrice();
         var preciseOfferPrice = price == null ? "0" : reformatMarketPrice(requireNonNull(price).toPlainString(), currencyCode);
-        var roundedVolume = price == null ? "0" : formatVolume(requireNonNull(offer.getVolume()));
-        var roundedMinVolume = price == null ? "0" : formatVolume(requireNonNull(offer.getMinVolume()));
+        Volume volume = offer.getVolume();
+        Volume minVolume = offer.getMinVolume();
+        var roundedVolume = price == null || volume == null ? "0" : formatVolume(volume);
+        var roundedMinVolume = price == null || minVolume == null ? "0" : formatVolume(minVolume);
         boolean hasAcceptedCountries = offer.getAcceptedCountryCodes() != null && !offer.getAcceptedCountryCodes().isEmpty();
         String city = offer.getF2FCity();
+        String customPaymentMethodName = offer.getCustomPaymentMethodName();
         return new OfferInfoBuilder()
                 .withId(offer.getId())
                 .withDirection(offer.getDirection().name())
@@ -204,7 +235,8 @@ public class OfferInfo implements Payload {
                 .withExtraInfo(offer.getCombinedExtraInfo())
                 .withAcceptedCountryCodes(hasAcceptedCountries ? offer.getAcceptedCountryCodes() : null)
                 .withAcceptedCountriesString(hasAcceptedCountries ? CountryUtil.getCountriesString(offer.getAcceptedCountryCodes()) : null)
-                .withCity(city == null || city.isEmpty() ? null : city);
+                .withCity(city == null || city.isEmpty() ? null : city)
+                .withCustomPaymentMethodName(customPaymentMethodName.isEmpty() ? null : customPaymentMethodName);
     }
 
     ///////////////////////////////////////////////////////////////////////////////////////////
@@ -244,7 +276,8 @@ public class OfferInfo implements Payload {
                 .setProtocolVersion(protocolVersion)
                 .setSplitOutputTxFee(splitOutputTxFee)
                 .setIsPrivateOffer(isPrivateOffer)
-                .setRequireSignedTaker(requireSignedTaker);
+                .setRequireSignedTaker(requireSignedTaker)
+                .setAccountAgeWitnessDate(accountAgeWitnessDate);
         Optional.ofNullable(arbitratorSigner).ifPresent(builder::setArbitratorSigner);
         Optional.ofNullable(splitOutputTxHash).ifPresent(builder::setSplitOutputTxHash);
         Optional.ofNullable(challenge).ifPresent(builder::setChallenge);
@@ -252,6 +285,9 @@ public class OfferInfo implements Payload {
         Optional.ofNullable(acceptedCountryCodes).ifPresent(e -> builder.addAllAcceptedCountryCodes(acceptedCountryCodes));
         Optional.ofNullable(acceptedCountriesString).ifPresent(builder::setAcceptedCountriesString);
         Optional.ofNullable(city).ifPresent(builder::setCity);
+        Optional.ofNullable(customPaymentMethodName).ifPresent(builder::setCustomPaymentMethodName);
+        Optional.ofNullable(offerPayloadHash).ifPresent(builder::setOfferPayloadHash);
+        Optional.ofNullable(accountSignState).ifPresent(builder::setAccountSignState);
         return builder.build();
     }
 
@@ -296,6 +332,10 @@ public class OfferInfo implements Payload {
                 .withAcceptedCountryCodes(proto.getAcceptedCountryCodesList())
                 .withAcceptedCountriesString(proto.getAcceptedCountriesString())
                 .withCity(proto.getCity())
+                .withCustomPaymentMethodName(proto.getCustomPaymentMethodName())
+                .withOfferPayloadHash(proto.getOfferPayloadHash())
+                .withAccountAgeWitnessDate(proto.getAccountAgeWitnessDate())
+                .withAccountSignState(proto.getAccountSignState())
                 .build();
     }
 }

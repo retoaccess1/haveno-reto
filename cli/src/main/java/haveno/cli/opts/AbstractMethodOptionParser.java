@@ -24,6 +24,7 @@ import joptsimple.OptionSpec;
 import lombok.Getter;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -37,7 +38,8 @@ abstract class AbstractMethodOptionParser implements MethodOpts {
     // CLI and Method level arguments are derived from args by an ArgumentList(args).
     protected final String[] args;
 
-    protected final OptionParser parser = new OptionParser();
+    // only the full name of an option is accepted
+    protected final OptionParser parser = new OptionParser(false);
 
     // The help option for a specific api method, e.g., takeoffer --help.
     protected final OptionSpec<Void> helpOpt = parser.accepts(OPT_HELP, "Print method help").forHelp();
@@ -55,6 +57,8 @@ abstract class AbstractMethodOptionParser implements MethodOpts {
         try {
             options = parser.parse(new ArgumentList(args).getMethodArguments());
             nonOptionArguments = (List<String>) options.nonOptionArguments();
+            if (!nonOptionArguments.isEmpty())
+                throw new IllegalArgumentException("unexpected argument, give an option value as --option=value");
             return this;
         } catch (OptionException ex) {
             throw new IllegalArgumentException(cliExceptionMessageStyle.apply(ex), ex);
@@ -81,7 +85,7 @@ abstract class AbstractMethodOptionParser implements MethodOpts {
             return null;
 
         var optionToken = "option ";
-        var cliMessage = ex.getMessage().toLowerCase();
+        var cliMessage = ex.getMessage().toLowerCase(Locale.ROOT);
         if (cliMessage.startsWith(optionToken) && cliMessage.length() > optionToken.length()) {
             cliMessage = cliMessage.substring(cliMessage.indexOf(" ") + 1);
         }

@@ -17,7 +17,7 @@
 
 package haveno.core.payment;
 
-import com.google.common.base.Preconditions;
+import haveno.common.util.CollectionUtils;
 import haveno.core.locale.TradeCurrency;
 import haveno.core.offer.Offer;
 import haveno.core.payment.payload.PaymentMethod;
@@ -49,6 +49,18 @@ class ReceiptPredicates {
         return arePaymentMethodsEqual;
     }
 
+    boolean isCustomPaymentMethod(Offer offer) {
+        return offer.isCustomPaymentMethod();
+    }
+
+    // custom payment methods share one id, so the name tells which one an offer and an account are for
+    boolean isMatchingCustomPaymentMethodAccount(Offer offer, PaymentAccount account) {
+        if (!(account instanceof CustomPaymentMethodAccount)) return false;
+        CustomPaymentMethodAccount customAccount = (CustomPaymentMethodAccount) account;
+        return CustomPaymentMethodUtil.isSameName(offer.getCustomPaymentMethodName(), customAccount.getPaymentMethodName()) &&
+                CustomPaymentMethodUtil.isValidAccountData(customAccount.getAccountData());
+    }
+
     boolean isOfferRequireSameOrSpecificBank(Offer offer, PaymentAccount account) {
         PaymentMethod paymentMethod = offer.getPaymentMethod();
         boolean isSameOrSpecificBank = paymentMethod.equals(PaymentMethod.SAME_BANK)
@@ -58,7 +70,7 @@ class ReceiptPredicates {
 
     boolean isMatchingBankId(Offer offer, PaymentAccount account) {
         final List<String> acceptedBanksForOffer = offer.getAcceptedBankIds();
-        Preconditions.checkNotNull(acceptedBanksForOffer, "offer.getAcceptedBankIds() must not be null");
+        if (CollectionUtils.isEmpty(acceptedBanksForOffer)) return false;
 
         final String accountBankId = ((BankAccount) account).getBankId();
 

@@ -363,6 +363,21 @@
     -fx-fill: -bs-rd-font-lighter;
 }
 
+/* clear button of a search field */
+.search-clear-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0 10 0 6;
+    -fx-cursor: hand;
+}
+
+.search-clear-button > .glyph-icon {
+    -fx-fill: -bs-rd-font-lighter;
+}
+
+.search-clear-button:hover > .glyph-icon {
+    -fx-fill: -bs-text-color;
+}
+
 /* Context menus: rounded card with a soft hover tint on items */
 .context-menu {
     -fx-min-width: 190;
@@ -670,6 +685,12 @@ tree-table-view:focused {
 .jfx-text-field .error-icon, .jfx-password-field .error-icon, .jfx-text-area .error-icon {
     -fx-text-fill: -bs-rd-error-red;
     -fx-font-size: 1em;
+}
+
+/* a locked field shows its error at full strength */
+.jfx-text-field:disabled:error,
+.jfx-text-field:disabled:error .error-label {
+    -fx-opacity: 1;
 }
 
 /* informational note below an input, matching the error label's rendered size but neutral */
@@ -1099,6 +1120,10 @@ tree-table-view:focused {
     -fx-background-color: -bs-wizard-backdrop;
 }
 
+.splash-title {
+    -fx-font-family: "IBM Plex Sans Medium";
+}
+
 /* startup sync progress: slim flat pill in the hero accent */
 .splash-progress {
     -fx-indeterminate-bar-length: 120;
@@ -1158,10 +1183,10 @@ tree-table-view:focused {
 /* Main navigation */
 .top-navigation {
     -fx-background-color: -bs-rd-nav-background;
-    -fx-border-width: 0 0 1 0;
+    -fx-border-width: 1;
     -fx-border-color: -bs-rd-nav-bar-edge;
-    -fx-background-radius: 0;
-    -fx-border-radius: 0;
+    -fx-background-radius: 15;
+    -fx-border-radius: 15;
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.12), 8, 0, 0, 2);
 }
 
@@ -1182,7 +1207,7 @@ tree-table-view:focused {
     -fx-border-color: -bs-rd-nav-primary-border;
     -fx-background-radius: 999;
     -fx-border-radius: 999;
-    -fx-padding: 7 0 7 20;
+    -fx-padding: 7 0 7 14;
 }
 
 .nav-secondary {
@@ -1370,7 +1395,7 @@ tree-table-view:focused {
 
 .nav-balance-box-clickable:hover {
     -fx-background-color: -bs-rd-nav-button-hover;
-    -fx-background-insets: 10 -8 10 -8;
+    -fx-background-insets: 6 -8 6 -8;
     -fx-background-radius: 12;
 }
 
@@ -1384,7 +1409,7 @@ tree-table-view:focused {
     -fx-background-color: -bs-rd-nav-background;
     -fx-background-radius: 999;
     -fx-border-radius: 999;
-    -fx-padding: 0 20 0 20;
+    -fx-padding: 0 14 0 20;
 }
 
 .nav-price-balance .separator:vertical .line {
@@ -1442,6 +1467,27 @@ tree-table-view:focused {
 .login-password-field.validation-error:focused {
     -fx-background-color: -bs-rd-error-red, -fx-control-inner-background;
     -fx-effect: none;
+}
+
+/* typed text ends before the caps lock hint */
+.login-password-field:caps-lock {
+    -fx-padding: 10 38 10 13;
+}
+
+.login-caps-lock {
+    -fx-background-color: -bs-color-gray-2;
+    -fx-background-radius: 5;
+    -fx-padding: 2 3 2 3;
+}
+
+.login-caps-lock > .glyph-icon {
+    -fx-fill: -bs-rd-font-dark;
+}
+
+/* login's primary action, sized to the password field above it */
+.action-button.login-unlock-button {
+    -fx-min-height: 38;
+    -fx-font-size: 1em;
 }
 
 /*******************************************************************************
@@ -1652,6 +1698,11 @@ tree-table-view:focused {
 
 .wizard-search-icon {
     -fx-fill: -bs-login-prompt-text;
+}
+
+/* the text ends before the trailing icon */
+.wizard-search-field {
+    -fx-padding: 10 32 10 13;
 }
 
 /* the .list-view prefix outranks the theme rules that would re-add a square border */
@@ -2149,6 +2200,20 @@ textfield */
      -fx-fill: -bs-rd-error-red;
 }
 
+/* quiet secondary action shown as plain text, underlined only for keyboard focus */
+.hyperlink.quiet-link {
+    -fx-underline: false;
+    -fx-text-fill: -bs-color-gray-6;
+}
+
+.hyperlink.quiet-link:hover {
+    -fx-text-fill: -bs-text-color;
+}
+
+.hyperlink.quiet-link:focus-visible {
+    -fx-underline: true;
+}
+
 /*******************************************************************************
  *                                                                             *
  * Table                                                                       *
@@ -2554,6 +2619,16 @@ textfield */
 .confirm-send-fiat {
     -fx-font-size: 1.077em;
     -fx-text-fill: -bs-color-gray-6;
+}
+
+/* selectable hero text keeps the label's size and box: a text field's em skips the popup's 1.077em and it adds a border */
+.confirm-send-amount.selectable-label {
+    -fx-font-size: 2.32em;
+    -fx-border-width: 0;
+}
+
+.confirm-send-fiat.selectable-label {
+    -fx-border-width: 0;
 }
 
 .confirm-send-sheet {
@@ -3061,8 +3136,11 @@ textfield */
     -fx-translate-x: 15;
 }
 
+/* the skin scales this line by the tab width, so only 1px of it is painted; pixel snapping can lay it out wider */
 .jfx-tab-pane .headers-region .tab-selected-line {
-    -fx-background-color: -fx-accent;
+    -fx-background-color: transparent;
+    -fx-border-color: -fx-accent;
+    -fx-border-width: 0 0 0 1;
     -fx-pref-height: 1;
 }
 

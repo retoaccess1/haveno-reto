@@ -22,6 +22,7 @@ import haveno.common.Timer;
 import haveno.common.UserThread;
 import haveno.common.app.Version;
 import haveno.common.crypto.Encryption;
+import haveno.common.crypto.Hash;
 import haveno.common.crypto.PubKeyRing;
 import haveno.common.crypto.Sig;
 import haveno.common.handlers.ErrorMessageHandler;
@@ -29,11 +30,16 @@ import haveno.common.handlers.ResultHandler;
 import haveno.common.proto.network.NetworkEnvelope;
 import haveno.core.api.CoreNotificationService;
 import haveno.core.api.XmrConnectionService;
+import haveno.core.api.model.OfferInfo;
+import haveno.core.api.model.TradeInfo;
+import haveno.core.locale.Res;
 import haveno.core.network.MessageState;
 import haveno.core.offer.Offer;
 import haveno.core.offer.OfferDirection;
+import haveno.core.offer.OfferPayload;
 import haveno.core.payment.PaymentAccount;
 import haveno.core.payment.PaymentAccountFactory;
+import haveno.core.payment.payload.CustomPaymentMethodAccountPayload;
 import haveno.core.payment.payload.PaymentAccountPayload;
 import haveno.core.payment.payload.PaymentMethod;
 import haveno.core.payment.payload.ZelleAccountPayload;
@@ -41,14 +47,28 @@ import haveno.core.support.dispute.Dispute;
 import haveno.core.support.dispute.DisputeResult;
 import haveno.core.support.dispute.DisputeResult.Winner;
 import haveno.core.trade.messages.CancelTradeMessage;
+import haveno.core.trade.messages.DepositResponse;
+import haveno.core.trade.messages.DepositsConfirmedMessage;
+import haveno.core.trade.messages.PaymentReceivedMessage;
+import haveno.core.trade.messages.PaymentSentMessage;
+import haveno.core.trade.messages.TradeMessage;
+import haveno.core.trade.protocol.ArbitratorProtocol;
 import haveno.core.trade.protocol.BuyerProtocol;
 import haveno.core.trade.protocol.ProcessModel;
+import haveno.core.trade.protocol.ProcessModelServiceProvider;
+import haveno.core.trade.protocol.SellerProtocol;
 import haveno.core.trade.protocol.TradePeer;
 import haveno.core.trade.protocol.TradePeer.CancelState;
 import haveno.core.trade.protocol.TradeProtocol;
+import haveno.core.trade.protocol.tasks.ArbitratorSendDisputeOpenedMessageToBuyer;
+import haveno.core.trade.protocol.tasks.ArbitratorSendDisputeOpenedMessageToSeller;
 import haveno.core.trade.protocol.tasks.BuyerSendPaymentSentMessageToSeller;
+import haveno.core.trade.protocol.tasks.ProcessPaymentReceivedMessage;
+import haveno.core.trade.protocol.tasks.SellerSendPaymentReceivedMessageToArbitrator;
+import haveno.core.trade.protocol.tasks.SellerSendPaymentReceivedMessageToBuyer;
 import haveno.core.trade.protocol.tasks.SendMailboxMessageTask;
 import haveno.core.trade.protocol.tasks.TradeTask;
+import haveno.core.util.JsonUtil;
 import haveno.core.xmr.wallet.XmrWalletBase;
 import haveno.core.xmr.wallet.XmrWalletService;
 import haveno.network.p2p.AckMessage;
@@ -63,11 +83,14 @@ import haveno.network.p2p.network.NetworkNode;
 import javafx.beans.property.SimpleObjectProperty;
 import monero.common.MoneroError;
 import monero.common.MoneroRpcConnection;
+import monero.daemon.model.MoneroKeyImage;
 import monero.wallet.MoneroWallet;
+import monero.wallet.model.MoneroCheckTx;
 import monero.wallet.model.MoneroDestination;
 import monero.wallet.model.MoneroIncomingTransfer;
 import monero.wallet.model.MoneroMultisigSignResult;
 import monero.wallet.model.MoneroOutgoingTransfer;
+import monero.wallet.model.MoneroOutputWallet;
 import monero.wallet.model.MoneroTxSet;
 import monero.wallet.model.MoneroTxWallet;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,6 +101,7 @@ import org.mockito.MockedStatic;
 
 import javax.crypto.SecretKey;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Date;
@@ -88,6 +112,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -108,11 +133,13 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -165,6 +192,11 @@ public class TradeTest {
     @Test
     public void testPeerPaymentAccountPayloadTypeMustMatchContractMethod() throws Exception {
         assertPeerPaymentAccountRejected(new ZelleAccountPayload(PaymentMethod.REVOLUT_ID, "id"), PaymentMethod.REVOLUT_ID);
+    }
+
+    @Test
+    public void testCustomPeerPaymentAccountPayloadMustBeForCustomOffer() throws Exception {
+        assertPeerPaymentAccountRejected(new CustomPaymentMethodAccountPayload(PaymentMethod.CUSTOM_ID, "id"), PaymentMethod.CUSTOM_ID);
     }
 
     @Test
@@ -276,13 +308,453 @@ public class TradeTest {
     public void testPaymentSentRetryPreservesFailedSendState() {
         try (MockedStatic<UserThread> userThread = mockStatic(UserThread.class);
              MockedStatic<ThreadUtils> threadUtils = mockStatic(ThreadUtils.class)) {
-            Trade trade = newTrade(false);
-            trade.getMaker().setDepositTxHash("maker-deposit");
-            trade.getTaker().setDepositTxHash("taker-deposit");
+            Trade trade = fundedTrade(false);
             trade.getSeller().setPaymentAccountPayload(new ZelleAccountPayload(PaymentMethod.ZELLE_ID, "id"));
             trade.setState(Trade.State.BUYER_SEND_FAILED_PAYMENT_SENT_MSG);
-            new BuyerProtocol((BuyerTrade) trade).onPaymentSent(mock(ResultHandler.class), mock(ErrorMessageHandler.class));
+            ErrorMessageHandler error = mock(ErrorMessageHandler.class);
+            new BuyerProtocol((BuyerTrade) trade).onPaymentSent(mock(ResultHandler.class), error);
+            verify(error, never()).handleErrorMessage(anyString());
             assertEquals(Trade.State.BUYER_SEND_FAILED_PAYMENT_SENT_MSG, trade.getState());
+        }
+    }
+
+    @Test
+    public void testArbitratorSendsDisputeOpenedMessageToContractAddress() {
+        NodeAddress buyerAddress = new NodeAddress("buyer.onion", 9999);
+        NodeAddress sellerAddress = new NodeAddress("seller.onion", 9999);
+        Trade trade = mock(Trade.class);
+        Contract contract = mock(Contract.class);
+        when(contract.getBuyerNodeAddress()).thenReturn(buyerAddress);
+        when(contract.getSellerNodeAddress()).thenReturn(sellerAddress);
+        when(trade.getContract()).thenReturn(contract);
+
+        // the trade's stored addresses of the traders differ from the contract's
+        TradePeer buyer = new TradePeer();
+        TradePeer seller = new TradePeer();
+        buyer.setNodeAddress(new NodeAddress("moved.onion", 9999));
+        seller.setNodeAddress(new NodeAddress("moved.onion", 9998));
+        when(trade.getBuyer()).thenReturn(buyer);
+        when(trade.getSeller()).thenReturn(seller);
+        assertEquals(buyerAddress, new ArbitratorSendDisputeOpenedMessageToBuyer(null, trade) {
+            NodeAddress receiverAddress() {
+                return getReceiverNodeAddress();
+            }
+        }.receiverAddress());
+        assertEquals(sellerAddress, new ArbitratorSendDisputeOpenedMessageToSeller(null, trade) {
+            NodeAddress receiverAddress() {
+                return getReceiverNodeAddress();
+            }
+        }.receiverAddress());
+    }
+
+    @Test
+    public void testPaymentMessagesRequireTheSigningTrader() throws Exception {
+        Trade trade = newTrade(false);
+        ArbitratorTrade arbitrator = new ArbitratorTrade(trade.getOffer(), trade.getAmount(), 1, trade.getXmrWalletService(),
+                trade.getProcessModel(), "uid", null, null, null, null);
+        var encryptionKey = Encryption.generateKeyPair().getPublic();
+        var buyerKey = Sig.generateKeyPair().getPublic();
+        var sellerKey = Sig.generateKeyPair().getPublic();
+        arbitrator.getBuyer().setPubKeyRing(new PubKeyRing(buyerKey, encryptionKey));
+        arbitrator.getSeller().setPubKeyRing(new PubKeyRing(sellerKey, encryptionKey));
+        ArbitratorProtocol protocol = new ArbitratorProtocol(arbitrator);
+        DecryptedMessageWithPubKey envelope = mock(DecryptedMessageWithPubKey.class);
+        when(envelope.getSignaturePubKey()).thenReturn(buyerKey);
+        when(envelope.getNetworkEnvelope()).thenReturn(mock(PaymentReceivedMessage.class));
+        assertFalse(protocol.isPubKeyValid(envelope));
+        when(envelope.getSignaturePubKey()).thenReturn(sellerKey);
+        assertTrue(protocol.isPubKeyValid(envelope));
+        when(envelope.getNetworkEnvelope()).thenReturn(mock(PaymentSentMessage.class));
+        assertFalse(protocol.isPubKeyValid(envelope));
+        when(envelope.getSignaturePubKey()).thenReturn(buyerKey);
+        assertTrue(protocol.isPubKeyValid(envelope));
+    }
+
+    @Test
+    public void testEarlyPaymentReceivedMessageDoesNotLatchTrade() {
+        try (MockedStatic<ThreadUtils> threads = mockStatic(ThreadUtils.class)) {
+            threads.when(() -> ThreadUtils.execute(any(Runnable.class), anyString())).thenAnswer(invocation -> {
+                invocation.getArgument(0, Runnable.class).run();
+                return null;
+            });
+            var sellerKey = Sig.generateKeyPair();
+            PaymentReceivedMessage message = new PaymentReceivedMessage("trade-id", new NodeAddress("seller.onion", 9999), "uid", null, null, null, false, null, null, null, null);
+            message.setSellerSignature(HavenoUtils.sign(sellerKey.getPrivate(), JsonUtil.objectToJsonWithBuyerSignature(message)));
+            Trade trade = mock(BuyerTrade.class, RETURNS_DEEP_STUBS);
+            when(trade.getId()).thenReturn("trade-id");
+            when(trade.getProcessModel().getOfferId()).thenReturn("trade-id");
+            when(trade.getLock()).thenReturn(new Object());
+            when(trade.isInitialized()).thenReturn(true);
+            when(trade.isBuyer()).thenReturn(true);
+            when(trade.getContractHash()).thenReturn(null);
+            when(trade.getSeller().getPubKeyRing()).thenReturn(new PubKeyRing(sellerKey.getPublic(), Encryption.generateKeyPair().getPublic()));
+            when(trade.getSeller().getPaymentReceivedMessage()).thenReturn(message);
+            doAnswer(invocation -> {
+                invocation.getArgument(0, Runnable.class).run();
+                return null;
+            }).when(trade).persistNow(any());
+            TestProtocol protocol = new TestProtocol(trade);
+
+            // a message which arrives before the buyer confirmed the payment is ignored, and the trade can be latched again
+            when(trade.getPhase()).thenReturn(Trade.Phase.DEPOSITS_UNLOCKED);
+            protocol.receive(message);
+            InOrder order = inOrder(trade);
+            order.verify(trade).awaitInitialized();
+            order.verify(trade).getPhase();
+            verify(trade.getProcessModel(), never()).setTradeMessage(any());
+            protocol.complete(message.getSenderNodeAddress(), mock(DepositResponse.class));
+        }
+    }
+
+    @Test
+    public void testOnlyBuyerSignsUnsignedPayoutWithoutPaymentSentMessage() throws Exception {
+        Trade trade = mock(Trade.class, RETURNS_DEEP_STUBS);
+        PaymentReceivedMessage message = mock(PaymentReceivedMessage.class);
+        when(message.getUnsignedPayoutTxHex()).thenReturn("unsigned");
+        ProcessPaymentReceivedMessage task = new ProcessPaymentReceivedMessage(null, trade);
+        var process = ProcessPaymentReceivedMessage.class.getDeclaredMethod("processPayoutTx", PaymentReceivedMessage.class);
+        process.setAccessible(true);
+        when(trade.isArbitrator()).thenReturn(true);
+        when(trade.getDisputeState()).thenReturn(Trade.DisputeState.NO_DISPUTE);
+        process.invoke(task, message);
+        when(trade.getPayoutTxHex()).thenReturn("cached");
+        process.invoke(task, message);
+        verify(trade, never()).processPayoutTx(any(), anyBoolean(), anyBoolean());
+        when(message.getSignedPayoutTxHex()).thenReturn("signed");
+        process.invoke(task, message);
+        verify(trade).processPayoutTx("signed", false, true);
+
+        when(trade.isArbitrator()).thenReturn(false);
+        when(trade.isBuyer()).thenReturn(true);
+        when(trade.getPayoutTxHex()).thenReturn(null);
+        when(message.getSignedPayoutTxHex()).thenReturn(null);
+        process.invoke(task, message);
+        verify(trade).processPayoutTx("unsigned", true, true);
+    }
+
+    @Test
+    public void testSellerSignatureAuthorizesArbitratorForExactPayout() throws Exception {
+        Trade seller = newTrade(true);
+        var sellerKey = Sig.generateKeyPair();
+        var buyerKey = Sig.generateKeyPair();
+        var encryptionKey = Encryption.generateKeyPair().getPublic();
+        var provider = mock(ProcessModelServiceProvider.class, RETURNS_DEEP_STUBS);
+        when(provider.getP2PService().getAddress()).thenReturn(new NodeAddress("seller:1000"));
+        when(provider.getP2PService().getKeyRing().getSignatureKeyPair()).thenReturn(sellerKey);
+        seller.getProcessModel().applyTransient(provider, mock(TradeManager.class), seller.getOffer());
+        seller.setContractHash(Hash.getSha256Hash("contract"));
+        seller.getSelf().setUnsignedPayoutTxHex("unsigned");
+        seller.getArbitrator().setNodeAddress(new NodeAddress("arbitrator:1001"));
+        seller.getBuyer().setNodeAddress(new NodeAddress("buyer:1002"));
+        Trade buyer = newTrade(false);
+        var buyerProvider = mock(ProcessModelServiceProvider.class, RETURNS_DEEP_STUBS);
+        when(buyerProvider.getP2PService().getAddress()).thenReturn(new NodeAddress("buyer:1002"));
+        when(buyerProvider.getP2PService().getKeyRing().getSignatureKeyPair()).thenReturn(buyerKey);
+        buyer.getProcessModel().applyTransient(buyerProvider, mock(TradeManager.class), buyer.getOffer());
+        buyer.setContractHash(seller.getContractHash());
+        buyer.getSeller().setNodeAddress(new NodeAddress("seller:1000"));
+        new BuyerSendPaymentSentMessageToSeller(null, buyer) {
+            void compose() { getMailboxMessage(buyer.getId()); }
+        }.compose();
+        PaymentSentMessage sent = buyer.getSeller().getPaymentSentMessage();
+        seller.getBuyer().setPaymentSentMessage(sent);
+
+        new SellerSendPaymentReceivedMessageToBuyer(null, seller) {
+            void compose() { getMailboxMessage(seller.getId()); }
+        }.compose();
+        new SellerSendPaymentReceivedMessageToArbitrator(null, seller) {
+            void compose() { getMailboxMessage(seller.getId()); }
+        }.compose();
+        PaymentReceivedMessage buyerReceipt = seller.getBuyer().getPaymentReceivedMessage();
+        var saved = (protobuf.TradePeer) seller.getArbitrator().toProtoMessage();
+        PaymentReceivedMessage receipt = TradePeer.fromProto(saved, null).getPaymentReceivedMessage();
+
+        Trade arbitrator = mock(ArbitratorTrade.class, RETURNS_DEEP_STUBS);
+        when(arbitrator.getId()).thenReturn(receipt.getOfferId());
+        when(arbitrator.isArbitrator()).thenReturn(true);
+        when(arbitrator.getDisputeState()).thenReturn(Trade.DisputeState.NO_DISPUTE);
+        when(arbitrator.getContractHash()).thenReturn(seller.getContractHash());
+        when(arbitrator.getSeller().getPubKeyRing()).thenReturn(new PubKeyRing(sellerKey.getPublic(), encryptionKey));
+        when(arbitrator.getBuyer().getPubKeyRing()).thenReturn(new PubKeyRing(buyerKey.getPublic(), encryptionKey));
+        HavenoUtils.verifyPaymentReceivedMessage(arbitrator, receipt);
+        HavenoUtils.verifyPaymentReceivedMessage(arbitrator, buyerReceipt);
+        ProcessPaymentReceivedMessage task = new ProcessPaymentReceivedMessage(null, arbitrator);
+        var process = ProcessPaymentReceivedMessage.class.getDeclaredMethod("processPayoutTx", PaymentReceivedMessage.class);
+        process.setAccessible(true);
+
+        // the signatures are valid only for the contract and the exact message
+        when(arbitrator.getContractHash()).thenReturn(Hash.getSha256Hash("other contract"));
+        assertThrows(IllegalArgumentException.class, () -> HavenoUtils.verifyPaymentSentMessage(arbitrator, sent));
+        assertThrows(IllegalArgumentException.class, () -> HavenoUtils.verifyPaymentReceivedMessage(arbitrator, receipt));
+        process.invoke(task, receipt);
+        when(arbitrator.getContractHash()).thenReturn(seller.getContractHash());
+        var changed = saved.getPaymentReceivedMessage().toBuilder().setUnsignedPayoutTxHex("other payout").build();
+        PaymentReceivedMessage other = PaymentReceivedMessage.fromProto(changed, Version.getP2PMessageVersion());
+        assertThrows(IllegalArgumentException.class, () -> HavenoUtils.verifyPaymentReceivedMessage(arbitrator, other));
+        process.invoke(task, other);
+
+        // a signature over the message alone, as made before v1.15, is still valid but lets no arbitrator sign
+        PaymentSentMessage legacy = new PaymentSentMessage(seller.getId(), sent.getSenderNodeAddress(), null, null, "legacy", null, null, null, null);
+        legacy.setBuyerSignature(HavenoUtils.sign(buyerKey.getPrivate(), JsonUtil.objectToJson(legacy)));
+        HavenoUtils.verifyPaymentSentMessage(arbitrator, legacy);
+        String otherAsJson = JsonUtil.objectToJsonWithBuyerSignature(other);
+        assertTrue(otherAsJson.contains("buyerSignature") && !JsonUtil.objectToJson(other).contains("buyerSignature"));
+        other.setSellerSignature(HavenoUtils.sign(sellerKey.getPrivate(), otherAsJson));
+        HavenoUtils.verifyPaymentReceivedMessage(arbitrator, other);
+        process.invoke(task, other);
+
+        // the arbitrator signs only without a dispute or cached payout and with the buyer's payment sent message
+        when(arbitrator.getDisputeState()).thenReturn(Trade.DisputeState.DISPUTE_OPENED);
+        process.invoke(task, receipt);
+        when(arbitrator.getDisputeState()).thenReturn(Trade.DisputeState.NO_DISPUTE);
+        when(arbitrator.getPayoutTxHex()).thenReturn("cached");
+        process.invoke(task, receipt);
+        when(arbitrator.getPayoutTxHex()).thenReturn(null);
+        process.invoke(task, buyerReceipt);
+        verify(arbitrator, never()).processPayoutTx(any(), anyBoolean(), anyBoolean());
+        process.invoke(task, receipt);
+        verify(arbitrator).processPayoutTx("unsigned", true, true);
+    }
+
+    @Test
+    public void testFundsBeyondDepositsDoNotBlockPayout() throws Exception {
+        Trade trade = fundedTrade(true);
+        MoneroWallet wallet = mock(MoneroWallet.class);
+        setField(XmrWalletBase.class, trade, "wallet", wallet);
+        BigInteger deposits = trade.getBuyer().getDepositTx().getIncomingAmount().add(trade.getSeller().getDepositTx().getIncomingAmount());
+        BigInteger fee = BigInteger.TEN;
+        BigInteger buyerAmount = BigInteger.valueOf(AMOUNT);
+        BigInteger sellerAmount = deposits.subtract(buyerAmount).subtract(fee);
+        MoneroTxWallet payoutTx = mock(MoneroTxWallet.class);
+        when(payoutTx.getUnlockTime()).thenReturn(BigInteger.ZERO);
+        when(payoutTx.getChangeAmount()).thenReturn(BigInteger.ZERO);
+        when(payoutTx.getOutputSum()).thenReturn(buyerAmount.add(sellerAmount));
+        when(payoutTx.getFee()).thenReturn(fee);
+        var verifyPayoutTx = Trade.class.getDeclaredMethod("verifyPayoutTx", MoneroTxWallet.class, BigInteger.class, BigInteger.class, BigInteger.class, BigInteger.class);
+        verifyPayoutTx.setAccessible(true);
+
+        // funds which no deposit sent are not part of the trade
+        BigInteger buyerDeposit = trade.getBuyer().getDepositTx().getIncomingAmount();
+        BigInteger sellerDeposit = trade.getSeller().getDepositTx().getIncomingAmount();
+        BigInteger extra = BigInteger.valueOf(1000000);
+        when(wallet.getUnlockedBalance()).thenReturn(deposits.add(extra));
+        doReturn(List.of(output("buyer", buyerDeposit), output("seller", sellerDeposit), output("extra", extra))).when(wallet).getOutputs();
+        verifyPayoutTx.invoke(trade, payoutTx, buyerAmount, sellerAmount, buyerAmount, sellerAmount);
+
+        // the payout must still release the deposits, which are read from the wallet and not from the trade's deposit txs
+        trade.getSeller().setDepositTx(null);
+        doReturn(List.of(output("buyer", buyerDeposit), output("seller", sellerDeposit.add(extra)))).when(wallet).getOutputs();
+        InvocationTargetException e = assertThrows(InvocationTargetException.class, () -> verifyPayoutTx.invoke(trade, payoutTx, buyerAmount, sellerAmount, buyerAmount, sellerAmount));
+        assertTrue(e.getCause() instanceof IllegalArgumentException);
+
+        // a dropped deposit leaves the balance of the other, so the payout is not held to the dropped amount
+        doReturn(List.of(output("buyer", buyerDeposit), output("extra", extra))).when(wallet).getOutputs();
+        verifyPayoutTx.invoke(trade, payoutTx, buyerAmount, sellerAmount, buyerAmount, sellerAmount);
+    }
+
+    @Test
+    public void testMultisigImportIsNeededOnlyForDeposits() throws Exception {
+        Trade trade = fundedTrade(true);
+        MoneroWallet wallet = mock(MoneroWallet.class);
+        setField(XmrWalletBase.class, trade, "wallet", wallet);
+        when(wallet.isMultisigImportNeeded()).thenReturn(true);
+        var isNeeded = Trade.class.getDeclaredMethod("isMultisigImportNeededForDeposits");
+        isNeeded.setAccessible(true);
+
+        // the deposits need the import
+        doReturn(List.of(output("buyer", false), output("seller", false))).when(wallet).getOutputs();
+        assertEquals(true, isNeeded.invoke(trade));
+
+        // only one deposit has it
+        doReturn(List.of(output("buyer", true), output("seller", false))).when(wallet).getOutputs();
+        assertEquals(true, isNeeded.invoke(trade));
+
+        // funds which no deposit sent do not need it
+        doReturn(List.of(output("buyer", true), output("seller", true), output("extra", false))).when(wallet).getOutputs();
+        assertEquals(false, isNeeded.invoke(trade));
+
+        // a deposit of two outputs needs it for both
+        doReturn(List.of(output("buyer", true), output("buyer", false), output("seller", true))).when(wallet).getOutputs();
+        assertEquals(true, isNeeded.invoke(trade));
+
+        // a deposit which the chain dropped has no output to import
+        doReturn(List.of(output("buyer", true), output("extra", false))).when(wallet).getOutputs();
+        assertEquals(false, isNeeded.invoke(trade));
+
+        // a deposit's output needs it before the trade's deposit tx is updated
+        trade.getSeller().setDepositTx(null);
+        doReturn(List.of(output("buyer", true), output("seller", false))).when(wallet).getOutputs();
+        assertEquals(true, isNeeded.invoke(trade));
+
+        // the buyer as taker without a deposit has no deposit output
+        when(trade.getOffer().getOfferPayload().isBuyerAsTakerWithoutDeposit()).thenReturn(true);
+        doReturn(List.of(output("buyer", false), output("seller", true))).when(wallet).getOutputs();
+        assertEquals(false, isNeeded.invoke(trade));
+        when(trade.getOffer().getOfferPayload().isBuyerAsTakerWithoutDeposit()).thenReturn(false);
+
+        // the wallet does not ask for an import
+        when(wallet.isMultisigImportNeeded()).thenReturn(false);
+        doReturn(List.of(output("buyer", false), output("seller", false))).when(wallet).getOutputs();
+        assertEquals(false, isNeeded.invoke(trade));
+    }
+
+    // a multisig wallet knows an output's key image once the multisig info of its outputs is imported
+    private static MoneroOutputWallet output(String txHash, boolean imported) {
+        MoneroOutputWallet output = mock(MoneroOutputWallet.class);
+        when(output.getTx()).thenReturn(new MoneroTxWallet().setHash(txHash));
+        when(output.getKeyImage()).thenReturn(imported ? new MoneroKeyImage("ki_" + txHash) : null);
+        return output;
+    }
+
+    private static MoneroOutputWallet output(String txHash, BigInteger amount) {
+        MoneroOutputWallet output = output(txHash, true);
+        when(output.getAmount()).thenReturn(amount);
+        return output;
+    }
+
+    @Test
+    public void testDepositReceiptsBeforeRelayAndAfterUnlock() throws Exception {
+        Trade trade = fundedTrade(true);
+        MoneroWallet wallet = mock(MoneroWallet.class);
+        setField(XmrWalletBase.class, trade, "wallet", wallet);
+        trade.getProcessModel().setMultisigAddress("multisig");
+        for (TradePeer trader : List.of(trade.getBuyer(), trade.getSeller())) {
+            String hash = trader.getDepositTxHash();
+            MoneroCheckTx check = new MoneroCheckTx();
+            check.setIsGood(true);
+            check.setInTxPool(true);
+            check.setReceivedAmount(trader.getDepositTx().getIncomingAmount());
+            when(wallet.getTxProof(hash, "multisig", "")).thenReturn("proof-" + hash);
+            when(wallet.checkTxProof(hash, "multisig", "", "proof-" + hash)).thenReturn(check);
+        }
+        trade.verifyDepositsBeforeRelay();
+        assertTrue(trade.hasValidDepositAmounts());
+        MoneroCheckTx receipt = wallet.checkTxProof("buyer", "multisig", "", "proof-buyer");
+        receipt.setIsGood(false);
+        assertThrows(IllegalArgumentException.class, trade::verifyDepositsBeforeRelay);
+        receipt.setIsGood(true);
+        receipt.setReceivedAmount(BigInteger.TEN);
+        assertThrows(IllegalArgumentException.class, trade::verifyDepositsBeforeRelay);
+        trade.getBuyer().setSecurityDeposit(BigInteger.TEN); // already overwritten before upgrading
+        trade.getBuyer().getDepositTx().getIncomingTransfers().get(0).setAmount(BigInteger.TEN);
+        assertFalse(trade.hasValidDepositAmounts());
+        var poll = Trade.class.getDeclaredMethod("setDepositTxs", List.class, boolean.class);
+        poll.setAccessible(true);
+        trade.setErrorMessage("Earlier error");
+        poll.invoke(trade, List.of(trade.getMakerDepositTx(), trade.getTakerDepositTx()), true);
+        assertTrue(trade.isDepositsUnlocked());
+        assertTrue(trade.isCancelPermitted());
+        assertTrue(trade.getErrorMessage().startsWith("Invalid deposit amounts"));
+        assertTrue(trade.getErrorMessage().contains("Earlier error"));
+        String warning = trade.getErrorMessage();
+        poll.invoke(trade, List.of(trade.getMakerDepositTx(), trade.getTakerDepositTx()), true);
+        assertEquals(warning, trade.getErrorMessage());
+
+        trade.setState(Trade.State.BUYER_SENT_PAYMENT_SENT_MSG);
+        ErrorMessageHandler error = mock(ErrorMessageHandler.class);
+        new SellerProtocol((SellerTrade) trade).onPaymentReceived(mock(ResultHandler.class), error);
+        verify(error).handleErrorMessage(anyString());
+        assertEquals(Trade.State.BUYER_SENT_PAYMENT_SENT_MSG, trade.getState());
+
+        when(trade.getOffer().getOfferPayload().isBuyerAsTakerWithoutDeposit()).thenReturn(true);
+        trade.getBuyer().setDepositTx(null);
+        trade.verifyDepositsBeforeRelay();
+        assertTrue(trade.hasValidDepositAmounts());
+        trade.getSeller().getDepositTx().getIncomingTransfers().get(0).setAmount(BigInteger.valueOf(AMOUNT));
+        assertFalse(trade.hasValidDepositAmounts());
+    }
+
+    @Test
+    public void testRefusedMultisigHexDoesNotBlockImportOfOtherPeer() throws Exception {
+        Trade trade = fundedTrade(true);
+        trade.setState(Trade.State.DEPOSIT_TXS_UNLOCKED_IN_BLOCKCHAIN);
+        MoneroWallet wallet = mock(MoneroWallet.class);
+        setField(XmrWalletBase.class, trade, "wallet", wallet);
+        setField(XmrWalletBase.class, trade, "xmrConnectionService", mock(XmrConnectionService.class));
+        trade.getBuyer().setUpdatedMultisigHex("refused");
+        trade.getArbitrator().setUpdatedMultisigHex("valid");
+
+        // the wallet refuses every hex of an import if it cannot authenticate one of them
+        when(wallet.importMultisigHex(any(), anyBoolean())).thenAnswer(invocation -> {
+            if (((List<?>) invocation.getArgument(0)).contains("refused")) throw new MoneroError("Error calling import_multisig: Failed to authenticate ciphertext");
+            return 2;
+        });
+        var doImportMultisigHex = Trade.class.getDeclaredMethod("doImportMultisigHex", boolean.class, Long.class);
+        doImportMultisigHex.setAccessible(true);
+        doImportMultisigHex.invoke(trade, true, null);
+        verify(wallet).importMultisigHex(List.of("valid"), false);
+
+        // the other hex must complete the import of the deposits, whatever an output which no deposit sent still needs
+        when(wallet.isMultisigImportNeeded()).thenReturn(true);
+        doReturn(List.of(output("seller", true), output("buyer", false))).when(wallet).getOutputs();
+        assertTrue(assertThrows(InvocationTargetException.class, () -> doImportMultisigHex.invoke(trade, true, null)).getCause() instanceof MoneroError);
+        doReturn(List.of(output("seller", true), output("buyer", true), output("extra", false))).when(wallet).getOutputs();
+        doImportMultisigHex.invoke(trade, true, null);
+        when(wallet.isMultisigImportNeeded()).thenReturn(false);
+
+        // with no other hex to import, the wallet's error is thrown as before
+        trade.getArbitrator().setUpdatedMultisigHex(null);
+        assertTrue(assertThrows(InvocationTargetException.class, () -> doImportMultisigHex.invoke(trade, true, null)).getCause() instanceof MoneroError);
+    }
+
+    @Test
+    public void testTradeInfoReportsDepositAmountsSeparatelyFromUnlock() {
+        Res.setup();
+        Trade trade = fundedTrade(false);
+        trade.setState(Trade.State.DEPOSIT_TXS_UNLOCKED_IN_BLOCKCHAIN);
+        Offer offer = trade.getOffer();
+        when(offer.getShortId()).thenReturn("offer");
+        when(offer.getCounterCurrencyCode()).thenReturn("USD");
+        when(offer.getPaymentMethod()).thenReturn(PaymentMethod.ZELLE);
+        when(offer.getMakerFee(trade.getAmount())).thenReturn(BigInteger.ZERO);
+        when(offer.getTakerFee(trade.getAmount())).thenReturn(BigInteger.ZERO);
+        OfferInfo offerInfo = OfferInfo.fromProto(haveno.proto.grpc.OfferInfo.getDefaultInstance());
+        try (MockedStatic<OfferInfo> offers = mockStatic(OfferInfo.class)) {
+            offers.when(() -> OfferInfo.toOfferInfo(offer, false)).thenReturn(offerInfo);
+            assertTrue(TradeInfo.toTradeInfo(trade).toProtoMessage().getHasValidDepositAmounts());
+
+            trade.getSeller().getDepositTx().getIncomingTransfers().get(0).setAmount(BigInteger.valueOf(AMOUNT));
+            var info = TradeInfo.toTradeInfo(trade).toProtoMessage();
+            assertTrue(info.getIsDepositsUnlocked());
+            assertFalse(info.getHasValidDepositAmounts());
+
+            trade.getSeller().setDepositTx(null);
+            assertFalse(TradeInfo.toTradeInfo(trade).toProtoMessage().getHasValidDepositAmounts());
+        }
+    }
+
+    @Test
+    public void testSellerRecoversMissingDepositsBeforeConfirmingPayment() {
+        for (boolean shortDeposit : new boolean[]{false, true}) {
+            try (MockedStatic<ThreadUtils> threads = mockStatic(ThreadUtils.class)) {
+                SellerTrade trade = spy((SellerTrade) fundedTrade(true));
+                trade.setState(Trade.State.BUYER_SENT_PAYMENT_SENT_MSG);
+                MoneroTxWallet deposit = trade.getMakerDepositTx();
+                trade.getMaker().setDepositTx(null);
+                if (shortDeposit) deposit.getIncomingTransfers().get(0).setAmount(BigInteger.TEN);
+                doNothing().when(trade).updateWallet();
+                doAnswer(invocation -> {
+                    trade.getMaker().setDepositTx(deposit);
+                    return null;
+                }).when(trade).recoverIfMissingWalletData();
+
+                ErrorMessageHandler error = mock(ErrorMessageHandler.class);
+                new SellerProtocol(trade).onPaymentReceived(mock(ResultHandler.class), error);
+                ArgumentCaptor<Runnable> recovery = ArgumentCaptor.forClass(Runnable.class);
+                threads.verify(() -> ThreadUtils.execute(recovery.capture(), eq("offer")));
+                assertEquals(Trade.State.BUYER_SENT_PAYMENT_SENT_MSG, trade.getState());
+                recovery.getValue().run();
+                InOrder order = inOrder(trade);
+                order.verify(trade).updateWallet();
+                order.verify(trade).recoverIfMissingWalletData();
+                if (shortDeposit) {
+                    verify(error).handleErrorMessage(anyString());
+                    assertEquals(Trade.State.BUYER_SENT_PAYMENT_SENT_MSG, trade.getState());
+                } else {
+                    verify(error, never()).handleErrorMessage(anyString());
+                    assertEquals(Trade.State.SELLER_CONFIRMED_PAYMENT_RECEIPT, trade.getState());
+                }
+            }
         }
     }
 
@@ -719,6 +1191,71 @@ public class TradeTest {
             assertNull(fixture.self.getCancelTradeMessage());
             assertTrue(fixture.resends.isEmpty());
         }
+    }
+
+    @Test
+    public void testRejectedAckDoesNotInterruptTradeCompletion() {
+        try (CancelFixture fixture = new CancelFixture()) {
+            doThrow(new RejectedExecutionException()).when(fixture.manager).sendAckMessage(any(), any(), any(), eq(true), any(), any());
+            DepositResponse response = mock(DepositResponse.class);
+            DepositsConfirmedMessage confirmed = mock(DepositsConfirmedMessage.class);
+            fixture.protocol.complete(fixture.peer.getNodeAddress(), response);
+            fixture.protocol.complete(fixture.peer.getNodeAddress(), confirmed);
+            verify(fixture.manager).sendAckMessage(any(), any(), eq(response), eq(true), any(), any());
+            verify(fixture.manager).sendAckMessage(any(), any(), eq(confirmed), eq(true), any(), any());
+            verify(fixture.mailbox).removeMailboxMsg(confirmed);
+        }
+    }
+
+    @Test
+    public void testPeerNodeAddressIsFixed() {
+        try (CancelFixture fixture = new CancelFixture()) {
+            NodeAddress peerAddress = fixture.peer.getNodeAddress();
+            NodeAddress otherAddress = new NodeAddress("other.onion", 9999);
+
+            // a direct message which arrives from another address is handled at the peer's address
+            fixture.receiveDirect(fixture.message, otherAddress);
+            verify(fixture.manager).sendAckMessage(eq(peerAddress), any(), eq(fixture.message), eq(true), any(), any());
+
+            // as is a mailbox message which names another address
+            CancelTradeMessage named = new CancelTradeMessage("trade-id", otherAddress, "uid2", false, null, "multisig");
+            fixture.receive(named);
+            verify(fixture.manager).sendAckMessage(eq(peerAddress), any(), eq(named), eq(true), any(), any());
+            assertEquals(peerAddress, fixture.peer.getNodeAddress());
+        }
+    }
+
+    @Test
+    public void testLoadedTradeHasPeerNodeAddressesOfContract() {
+        PubKeyRing pubKeyRing = new PubKeyRing(Sig.generateKeyPair().getPublic(), Encryption.generateKeyPair().getPublic());
+        NodeAddress buyerAddress = new NodeAddress("buyer.onion", 9999);
+        NodeAddress arbitratorAddress = new NodeAddress("arbitrator.onion", 9999);
+        NodeAddress ownAddress = new NodeAddress("own.onion", 9999);
+        NodeAddress movedAddress = new NodeAddress("moved.onion", 9999);
+        protobuf.Contract contract = protobuf.Contract.newBuilder()
+                .setOfferPayload(protobuf.OfferPayload.newBuilder().setPubKeyRing(pubKeyRing.toProtoMessage()))
+                .setBuyerNodeAddress(buyerAddress.toProtoMessage())
+                .setSellerNodeAddress(new NodeAddress("seller.onion", 9999).toProtoMessage())
+                .setArbitratorNodeAddress(arbitratorAddress.toProtoMessage())
+                .setMakerPubKeyRing(pubKeyRing.toProtoMessage())
+                .setTakerPubKeyRing(pubKeyRing.toProtoMessage())
+                .build();
+
+        // the peers' addresses are the contract's, the node's own is kept
+        Trade trade = newTrade(true);
+        trade.getBuyer().setNodeAddress(movedAddress);
+        trade.getArbitrator().setNodeAddress(movedAddress);
+        trade.getSeller().setNodeAddress(ownAddress);
+        Trade.fromProto(trade, protobuf.Trade.newBuilder()
+                .setState(Trade.State.toProtoMessage(trade.getState()))
+                .setPayoutState(Trade.PayoutState.toProtoMessage(trade.getPayoutState()))
+                .setDisputeState(Trade.DisputeState.toProtoMessage(trade.getDisputeState()))
+                .setPeriodState(Trade.TradePeriodState.toProtoMessage(trade.getPeriodState()))
+                .setContract(contract)
+                .build(), null);
+        assertEquals(buyerAddress, trade.getBuyer().getNodeAddress());
+        assertEquals(arbitratorAddress, trade.getArbitrator().getNodeAddress());
+        assertEquals(ownAddress, trade.getSeller().getNodeAddress());
     }
 
     @Test
@@ -1207,6 +1744,12 @@ public class TradeTest {
             protocol.onMailboxMessageAdded(decrypted, peer.getNodeAddress());
         }
 
+        private void receiveDirect(NetworkEnvelope received, NodeAddress deliverer) {
+            DecryptedMessageWithPubKey decrypted = mock(DecryptedMessageWithPubKey.class);
+            when(decrypted.getNetworkEnvelope()).thenReturn(received);
+            protocol.onDirectMessage(decrypted, deliverer);
+        }
+
         @Override
         public void close() {
             HavenoUtils.notificationService = originalNotifications;
@@ -1230,6 +1773,15 @@ public class TradeTest {
         @Override
         public Class<? extends TradeTask>[] getDepositsConfirmedTasks() {
             return null;
+        }
+
+        private void complete(NodeAddress sender, TradeMessage message) {
+            latchTrade();
+            handleTaskRunnerSuccess(sender, message);
+        }
+
+        private void receive(PaymentReceivedMessage message) {
+            handle(message, message.getSenderNodeAddress());
         }
 
         private void onRestart() {
@@ -1258,6 +1810,24 @@ public class TradeTest {
         when(contract.getMakerPaymentMethodId()).thenReturn(method);
         when(contract.getTakerPaymentMethodId()).thenReturn(method);
         trade.setContract(contract);
+        return trade;
+    }
+
+    private static Trade fundedTrade(boolean maker) {
+        Trade trade = newTrade(maker);
+        OfferPayload payload = mock(OfferPayload.class);
+        when(trade.getOffer().getOfferPayload()).thenReturn(payload);
+        when(payload.getBuyerSecurityDepositForTradeAmount(trade.getAmount())).thenReturn(BigInteger.valueOf(BUYER_DEPOSIT));
+        when(payload.getSellerSecurityDepositForTradeAmount(trade.getAmount())).thenReturn(BigInteger.valueOf(BUYER_DEPOSIT));
+        for (TradePeer trader : List.of(trade.getBuyer(), trade.getSeller())) {
+            boolean buyer = trader == trade.getBuyer();
+            BigInteger received = BigInteger.valueOf((buyer ? 0 : AMOUNT) + BUYER_DEPOSIT - 10);
+            trader.setDepositTxHash(buyer ? "buyer" : "seller");
+            trader.setDepositTxFee(BigInteger.TEN);
+            trader.setDepositTx(new MoneroTxWallet().setHash(trader.getDepositTxHash()).setFee(BigInteger.TEN)
+                    .setIsConfirmed(true).setIsFailed(false).setNumConfirmations(20L)
+                    .setIncomingTransfers(List.of(new MoneroIncomingTransfer().setAmount(received))));
+        }
         return trade;
     }
 

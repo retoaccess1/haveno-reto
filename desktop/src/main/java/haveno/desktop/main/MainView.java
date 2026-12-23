@@ -26,6 +26,7 @@ import haveno.common.UserThread;
 import haveno.common.util.Tuple2;
 import haveno.common.util.Utilities;
 import haveno.core.api.model.XmrBalanceInfo;
+import haveno.core.app.WalletAppSetup.XmrSplashStatus;
 import haveno.core.locale.GlobalSettings;
 import haveno.core.locale.LanguageUtil;
 import haveno.core.locale.Res;
@@ -62,6 +63,7 @@ import haveno.desktop.util.Accessibility;
 import haveno.desktop.util.DisplayUtils;
 import haveno.desktop.util.GUIUtil;
 import haveno.desktop.util.Transitions;
+import java.awt.Taskbar;
 import java.math.BigInteger;
 import java.util.Date;
 import java.util.function.Consumer;
@@ -137,14 +139,12 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
     private final Navigation navigation;
     private final ToggleGroup navButtons = new ToggleGroup();
     private ChangeListener<String> walletServiceErrorMsgListener;
-    private ChangeListener<String> xmrSyncIconIdListener;
+    private ChangeListener<XmrSplashStatus> xmrSplashStatusListener;
     private ChangeListener<String> splashP2PNetworkErrorMsgListener;
     private ChangeListener<String> splashP2PNetworkIconIdListener;
     private ChangeListener<Boolean> splashP2PNetworkVisibleListener;
     private BusyAnimation splashP2PNetworkBusyAnimation;
     private Label splashP2PNetworkLabel;
-    private ProgressBar xmrSyncIndicator;
-    private Label xmrSplashInfo;
     private Popup p2PNetworkWarnMsgPopup;
     private String lastP2PNetworkWarnMsg;
     private long lastP2PNetworkWarnMsgPopupTime;
@@ -152,6 +152,7 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
     private final TorNetworkSettingsWindow torNetworkSettingsWindow;
     private final Preferences preferences;
     private static final int networkIconSize = 20;
+    private static final double STARTUP_STATUS_WIDTH = 340; // as wide as the login field
     @Getter
     private Region startupStatusContent;
     @Setter
@@ -213,6 +214,8 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         StackPane supportButtonWithDot = createNotificationButton(supportButton, model.getShowOpenSupportTicketsNotification(),
                 Res.get("notification.chat.unreadSupportTickets"), null);
         JFXBadge settingsButtonWithBadge = new JFXBadge(settingsButton);
+        model.getUnreadTradeCount().addListener((observable, oldValue, newValue) -> updateDockBadge());
+        model.getNumOpenSupportTickets().addListener((observable, oldValue, newValue) -> updateDockBadge());
 
         root.sceneProperty().addListener((observable, oldValue, newValue) -> {
             if (newValue != null) {
@@ -280,12 +283,11 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         priceAndBalance.getStyleClass().add("nav-price-balance");
 
         HBox navPane = new HBox(primaryNav, priceAndBalance) {{
-            setLeftAnchor(this, 0d);
-            setRightAnchor(this, 0d);
-            setTopAnchor(this, 0d);
-            setMinHeight(66);
-            setPrefHeight(66);
-            setPadding(new Insets(1, 10, 0, 10));
+            setLeftAnchor(this, 15d);
+            setRightAnchor(this, 15d);
+            setTopAnchor(this, 12d);
+            setMinHeight(56);
+            setPrefHeight(56);
             getStyleClass().add("top-navigation");
         }};
         navPane.setAlignment(Pos.CENTER);
@@ -301,7 +303,7 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
             setId("nav-secondary-container");
             setLeftAnchor(this, 0d);
             setRightAnchor(this, 0d);
-            setTopAnchor(this, 82d); // nav height + content-pane top gap; underline must meet the subtab divider
+            setTopAnchor(this, 84d); // nav height + content-pane top gap; underline must meet the subtab divider
         }};
         secondaryNavContainer.setPickOnBounds(false);
         secondaryNavContainer.getChildren().add(secondaryNav);
@@ -310,7 +312,7 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
             getStyleClass().add("content-pane");
             setLeftAnchor(this, 0d);
             setRightAnchor(this, 0d);
-            setTopAnchor(this, 66d);
+            setTopAnchor(this, 68d);
             setBottomAnchor(this, 0d);
         }};
 
@@ -610,9 +612,12 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         vBox.setAlignment(Pos.TOP_CENTER);
         vBox.setSpacing(10);
 
-        // createBitcoinInfoBox
-        xmrSplashInfo = new AutoTooltipLabel();
-        xmrSplashInfo.textProperty().bind(model.getXmrInfo());
+        // XMR
+        Label xmrSplashInfo = new AutoTooltipLabel();
+        xmrSplashInfo.getStyleClass().add("splash-title");
+        Label xmrSplashProgress = new Label();
+        Label xmrSplashDetail = new AutoTooltipLabel();
+        xmrSplashDetail.getStyleClass().add("sub-info");
         walletServiceErrorMsgListener = (ov, oldValue, newValue) -> {
             UserThread.execute(() -> {
                 if (newValue != null && !newValue.isEmpty()) {
@@ -626,33 +631,36 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         };
         model.getConnectionServiceErrorMsg().addListener(walletServiceErrorMsgListener);
 
-        xmrSyncIndicator = new ProgressBar();
-        xmrSyncIndicator.setPrefWidth(305);
+        ProgressBar xmrSyncIndicator = new ProgressBar();
+        xmrSyncIndicator.setMaxWidth(STARTUP_STATUS_WIDTH);
         xmrSyncIndicator.getStyleClass().add("splash-progress");
-        xmrSyncIndicator.progressProperty().bind(model.getCombinedSyncProgress());
 
         ImageView xmrSyncIcon = new ImageView();
-        xmrSyncIcon.setVisible(false);
-        xmrSyncIcon.setManaged(false);
+        xmrSyncIcon.setId("image-connection-synced");
+        xmrSyncIcon.managedProperty().bind(xmrSyncIcon.visibleProperty());
 
-        xmrSyncIconIdListener = (ov, oldValue, newValue) -> {
-            xmrSyncIcon.setId(newValue);
-            xmrSyncIcon.setVisible(true);
-            xmrSyncIcon.setManaged(true);
-
-            // hide the progress bar and collapse its space once synced
-            boolean inProgress = "".equals(newValue);
-            xmrSyncIndicator.setVisible(inProgress);
-            xmrSyncIndicator.setManaged(inProgress);
+        xmrSplashStatusListener = (ov, oldValue, newValue) -> {
+            xmrSplashInfo.setText(newValue.title());
+            xmrSplashProgress.setText(newValue.percent());
+            xmrSplashDetail.setText(newValue.detail());
+            xmrSyncIndicator.setProgress(newValue.progress());
+            xmrSyncIndicator.setVisible(true); // a P2P warning hides the status until its next update
+            xmrSyncIcon.setVisible(newValue.progress() >= 1);
         };
-        model.getXmrSplashSyncIconId().addListener(xmrSyncIconIdListener);
+        model.getXmrSplashStatus().addListener(xmrSplashStatusListener);
+        xmrSplashStatusListener.changed(null, null, model.getXmrSplashStatus().get());
 
-
+        // title with the synced icon or the progress, centered above the bar
+        xmrSplashProgress.managedProperty().bind(xmrSplashProgress.textProperty().isNotEmpty());
         HBox blockchainSyncBox = new HBox();
         blockchainSyncBox.setSpacing(10);
         blockchainSyncBox.setAlignment(Pos.CENTER);
-        blockchainSyncBox.setPrefHeight(30);
-        blockchainSyncBox.getChildren().addAll(xmrSplashInfo, xmrSyncIcon);
+        blockchainSyncBox.setMaxWidth(STARTUP_STATUS_WIDTH);
+        blockchainSyncBox.getChildren().addAll(xmrSplashInfo, xmrSyncIcon, xmrSplashProgress);
+
+        // title and detail are shown with the bar
+        blockchainSyncBox.visibleProperty().bind(xmrSyncIndicator.visibleProperty());
+        xmrSplashDetail.visibleProperty().bind(xmrSyncIndicator.visibleProperty());
 
 
         // create P2PNetworkBox
@@ -682,7 +690,6 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
                 if (model.getUseTorForXmr().get().isUseTorForXmr()) {
                     // If using tor for XMR, hide the XMR status since tor is not working
                     xmrSyncIndicator.setVisible(false);
-                    xmrSplashInfo.setVisible(false);
                 }
             } else if (model.getSplashP2PNetworkAnimationVisible().get()) {
                 splashP2PNetworkBusyAnimation.setDisable(false);
@@ -734,26 +741,24 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         splashP2PNetworkBox.setAlignment(Pos.CENTER);
         splashP2PNetworkBox.setPrefHeight(30);
         splashP2PNetworkBox.getChildren().addAll(splashP2PNetworkLabel, splashP2PNetworkBusyAnimation, splashP2PNetworkIcon, showTorNetworkSettingsButton);
+        VBox.setMargin(splashP2PNetworkBox, new Insets(10, 0, 0, 0));
 
         Hyperlink recovery = new Hyperlink(Res.get("password.recovery.link"));
         recovery.setWrapText(true);
         recovery.visibleProperty().bind(model.getPasswordRecoveryRequired());
         recovery.managedProperty().bind(recovery.visibleProperty());
         recovery.setOnAction(event -> HavenoApp.getPasswordRecoveryHandler().run());
-        vBox.getChildren().addAll(blockchainSyncBox, xmrSyncIndicator, splashP2PNetworkBox, recovery);
+        vBox.getChildren().addAll(blockchainSyncBox, xmrSyncIndicator, xmrSplashDetail, splashP2PNetworkBox, recovery);
         return vBox;
     }
 
     private void disposeSplashScreen() {
         model.getConnectionServiceErrorMsg().removeListener(walletServiceErrorMsgListener);
-        model.getXmrSplashSyncIconId().removeListener(xmrSyncIconIdListener);
+        model.getXmrSplashStatus().removeListener(xmrSplashStatusListener);
 
         model.getP2pNetworkWarnMsg().removeListener(splashP2PNetworkErrorMsgListener);
         model.getP2PNetworkIconId().removeListener(splashP2PNetworkIconIdListener);
         model.getSplashP2PNetworkAnimationVisible().removeListener(splashP2PNetworkVisibleListener);
-
-        xmrSplashInfo.textProperty().unbind();
-        xmrSyncIndicator.progressProperty().unbind();
 
         splashP2PNetworkLabel.textProperty().unbind();
 
@@ -777,12 +782,6 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         setLeftAnchor(xmrInfoLabel, 10d);
         setBottomAnchor(xmrInfoLabel, 7d);
 
-        // temporarily disabled due to high CPU usage (per issue #4649)
-        //ProgressBar blockchainSyncIndicator = new JFXProgressBar(-1);
-        //blockchainSyncIndicator.setPrefWidth(80);
-        //blockchainSyncIndicator.setMaxHeight(10);
-        //blockchainSyncIndicator.progressProperty().bind(model.getCombinedSyncProgress());
-
         model.getConnectionServiceErrorMsg().addListener((ov, oldValue, newValue) -> {
             UserThread.execute(() -> {
                 if (newValue != null && !newValue.isEmpty()) {
@@ -801,14 +800,6 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
                 new Popup().warning(newValue).show();
             }
         });
-
-        // temporarily disabled due to high CPU usage (per issue #4649)
-        //model.getCombinedSyncProgress().addListener((ov, oldValue, newValue) -> {
-        //    if ((double) newValue >= 1) {
-        //        blockchainSyncIndicator.setVisible(false);
-        //        blockchainSyncIndicator.setManaged(false);
-        //    }
-        //});
 
         // version
         Label versionLabel = new AutoTooltipLabel();
@@ -1011,6 +1002,13 @@ public class MainView extends InitializableView<StackPane, MainViewModel>  {
         });
         updateHelp.run();
         return container;
+    }
+
+    // shows the number of trades and support tickets with unread activity on the macOS dock icon
+    private void updateDockBadge() {
+        if (!Utilities.isOSX() || !Taskbar.isTaskbarSupported()) return;
+        long unread = model.getUnreadTradeCount().get() + model.getNumOpenSupportTickets().get();
+        Taskbar.getTaskbar().setIconBadge(unread > 0 ? DisplayUtils.formatBadgeCount(unread) : null);
     }
 
     private void setupBadge(JFXBadge buttonWithBadge, StringProperty badgeNumber, BooleanProperty badgeEnabled) {

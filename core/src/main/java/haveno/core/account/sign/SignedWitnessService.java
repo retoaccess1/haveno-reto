@@ -54,7 +54,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -73,7 +75,7 @@ public class SignedWitnessService {
     private static final long SIGNER_AGE = SIGNER_AGE_DAYS * ChronoUnit.DAYS.getDuration().toMillis();
     public static final BigInteger MINIMUM_TRADE_AMOUNT_FOR_SIGNING = Restrictions.getMinTradeAmount();
     // Tolerance for clock differences between peers when checking the date of a received SignedWitness.
-    private static final long SIGN_DATE_TOLERANCE = ChronoUnit.DAYS.getDuration().toMillis();
+    public static final long SIGN_DATE_TOLERANCE = ChronoUnit.DAYS.getDuration().toMillis();
 
     // Max SignedWitnesses accepted as a received signer chain. A valid chain holds one witness per level
     // and can only grow one level per SIGNER_AGE, so this is headroom against abuse, not a real limit.
@@ -96,22 +98,23 @@ public class SignedWitnessService {
     private final FilterManager filterManager;
     private final Clock clock;
 
-    private final Map<P2PDataStorage.ByteArray, SignedWitness> signedWitnessMap = new HashMap<>();
+    // the maps and their sets are concurrent since trade and offer threads read them while witnesses are added
+    private final Map<P2PDataStorage.ByteArray, SignedWitness> signedWitnessMap = new ConcurrentHashMap<>();
 
     // This map keeps all SignedWitnesses with the same AccountAgeWitnessHash in a Set.
     // This avoids iterations over the signedWitnessMap for getting the set of such SignedWitnesses.
-    private final Map<P2PDataStorage.ByteArray, Set<SignedWitness>> signedWitnessSetByAccountAgeWitnessHash = new HashMap<>();
+    private final Map<P2PDataStorage.ByteArray, Set<SignedWitness>> signedWitnessSetByAccountAgeWitnessHash = new ConcurrentHashMap<>();
 
     // Iterating over all SignedWitnesses and do a byte array comparison is a bit expensive and
     // it is called at filtering the offer book many times, so we use a lookup map for fast
     // access to the set of SignedWitness which match the ownerPubKey.
-    private final Map<P2PDataStorage.ByteArray, Set<SignedWitness>> signedWitnessSetByOwnerPubKey = new HashMap<>();
+    private final Map<P2PDataStorage.ByteArray, Set<SignedWitness>> signedWitnessSetByOwnerPubKey = new ConcurrentHashMap<>();
 
     // The signature verification calls are rather expensive and called at filtering the offer book many times,
     // so we cache the results using the hash as key. The hash is created from the accountAgeWitnessHash and the
     // signature.
-    private final Map<P2PDataStorage.ByteArray, Boolean> verifySignatureWithDSAKeyResultCache = new HashMap<>();
-    private final Map<P2PDataStorage.ByteArray, Boolean> verifySignatureWithECKeyResultCache = new HashMap<>();
+    private final Map<P2PDataStorage.ByteArray, Boolean> verifySignatureWithDSAKeyResultCache = new ConcurrentHashMap<>();
+    private final Map<P2PDataStorage.ByteArray, Boolean> verifySignatureWithECKeyResultCache = new ConcurrentHashMap<>();
 
 
     ///////////////////////////////////////////////////////////////////////////////////////////
@@ -538,6 +541,8 @@ public class SignedWitnessService {
     }
 
     public boolean verifySignature(SignedWitness signedWitness) {
+        // the same keys sign other data, like an offer id or a 32 byte storage entry hash, which must not verify as a witness
+        if (signedWitness.getAccountAgeWitnessHash().length != 20) return false;
         if (signedWitness.isSignedByArbitrator()) {
             return verifySignatureWithECKey(signedWitness);
         } else {
@@ -644,6 +649,19 @@ public class SignedWitnessService {
                         (key, oldValue) -> oldValue == null ? signedWitness :
                                 oldValue.getDate() > signedWitness.getDate() ? signedWitness : oldValue));
         return new HashSet<>(oldestUnsignedSigners.values());
+    }
+
+    // Check the owner, age and signature on the same witness. signTraderPubKey creates a dummy
+    // witness to repair a signer chain, which does not represent a payment account.
+    public boolean hasValidAccountSignature(byte[] ownerPubKey, @Nullable byte[] witnessHash, LongPredicate acceptsSignAge) {
+        long now = clock.millis();
+        byte[] dummyHash = Hash.getRipemd160hash(ownerPubKey);
+        return getSignedWitnessSetByOwnerPubKey(ownerPubKey).stream()
+                .filter(witness -> witness.getAccountAgeWitnessHash().length == 20)
+                .filter(witness -> witnessHash == null || Arrays.equals(witness.getAccountAgeWitnessHash(), witnessHash))
+                .filter(witness -> !Arrays.equals(witness.getAccountAgeWitnessHash(), dummyHash))
+                .filter(witness -> witness.isSignedByArbitrator() || acceptsSignAge.test(now - witness.getDate()))
+                .anyMatch(isValidSignerWitness(now + SIGNER_AGE, null));
     }
 
     public boolean isSignedAccountAgeWitness(AccountAgeWitness accountAgeWitness) {
@@ -769,11 +787,11 @@ public class SignedWitnessService {
         if (signedWitnessMap.putIfAbsent(signedWitness.getHashAsByteArray(), signedWitness) != null) return;
 
         P2PDataStorage.ByteArray accountAgeWitnessHash = new P2PDataStorage.ByteArray(signedWitness.getAccountAgeWitnessHash());
-        signedWitnessSetByAccountAgeWitnessHash.putIfAbsent(accountAgeWitnessHash, new HashSet<>());
+        signedWitnessSetByAccountAgeWitnessHash.putIfAbsent(accountAgeWitnessHash, ConcurrentHashMap.newKeySet());
         signedWitnessSetByAccountAgeWitnessHash.get(accountAgeWitnessHash).add(signedWitness);
 
         P2PDataStorage.ByteArray ownerPubKey = new P2PDataStorage.ByteArray(signedWitness.getWitnessOwnerPubKey());
-        signedWitnessSetByOwnerPubKey.putIfAbsent(ownerPubKey, new HashSet<>());
+        signedWitnessSetByOwnerPubKey.putIfAbsent(ownerPubKey, ConcurrentHashMap.newKeySet());
         signedWitnessSetByOwnerPubKey.get(ownerPubKey).add(signedWitness);
     }
 

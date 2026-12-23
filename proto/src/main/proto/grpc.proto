@@ -633,6 +633,10 @@ message OfferInfo {
     string accepted_countries_string = 36;
     string city = 37;
     bool require_signed_taker = 38;
+    string custom_payment_method_name = 39;
+    string offer_payload_hash = 40; // hex, set for a peer's offer, changes when the offer is edited
+    uint64 account_age_witness_date = 41; // maker's account age starts here, set by the offer calls if the witness is known
+    string account_sign_state = 42; // UNSIGNED, ARBITRATOR, PEER_INITIAL, PEER_SIGNER or BANNED, set with the witness date
 }
 
 message AvailabilityResultWithDescription {
@@ -855,6 +859,7 @@ message TakeOfferRequest {
     string payment_account_id = 2;
     uint64 amount = 3 [jstype = JS_STRING];
     string challenge = 4;
+    string offer_payload_hash = 5; // required, takes the offer only as listed with this hash
 }
 
 message TakeOfferReply {
@@ -979,6 +984,7 @@ message TradeInfo {
     bool is_deposits_confirmed = 26;
     bool is_deposits_unlocked = 27;
     bool is_deposits_finalized = 43;
+    bool has_valid_deposit_amounts = 49; // recheck this and is_deposits_unlocked immediately before sending payment
     bool is_payment_sent = 28;
     bool is_payment_received = 29;
     bool is_payout_published = 30;
@@ -1219,6 +1225,7 @@ message XmrBalanceInfo {
     uint64 pending_balance = 3 [jstype = JS_STRING];
     uint64 reserved_offer_balance = 4 [jstype = JS_STRING];
     uint64 reserved_trade_balance = 5 [jstype = JS_STRING];
+    uint64 unscheduled_balance = 6 [jstype = JS_STRING]; // balance which a new offer can be scheduled with
 }
 
 message AddressBalanceInfo {

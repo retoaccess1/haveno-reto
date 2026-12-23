@@ -75,6 +75,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.bitcoinj.core.ECKey;
@@ -351,7 +352,11 @@ public class AccountAgeWitnessService {
     }
 
     private Optional<AccountAgeWitness> getWitnessByHashAsHex(String hashAsHex) {
-        return getWitnessByHash(Utilities.decodeFromHex(hashAsHex));
+        try {
+            return getWitnessByHash(Utilities.decodeFromHex(hashAsHex));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty(); // an offer's hash which is not hex names no witness
+        }
     }
 
     ///////////////////////////////////////////////////////////////////////////////////////////
@@ -609,6 +614,26 @@ public class AccountAgeWitnessService {
         return findWitness(offer)
                 .map(witness -> verifyPeersTradeLimit(offer, tradeAmount, witness, new Date(), errorMessageHandler))
                 .orElse(isToleratedSmalleAmount(tradeAmount));
+    }
+
+    // The payment account is revealed after deposits. Until then, check the claimed witness
+    // or, if none is claimed, any account signed for the taker's key.
+    public boolean verifyTakersTradeAmount(Offer offer,
+                                           BigInteger tradeAmount,
+                                           PublicKey takersSignaturePubKey,
+                                           @Nullable byte[] witnessHash) {
+        PaymentMethod paymentMethod = offer.getPaymentMethod();
+        String currencyCode = offer.getCounterCurrencyCode();
+        OfferDirection direction = offer.getMirroredDirection();
+        if (tradeAmount.longValueExact() <= getUnsignedTradeLimit(paymentMethod, currencyCode, direction)) return true;
+
+        BigInteger maxTradeLimit = paymentMethod.getMaxTradeLimit(currencyCode);
+        boolean result = tradeAmount.compareTo(maxTradeLimit) <= 0 &&
+                signedWitnessService.hasValidAccountSignature(Sig.getPublicKeyBytes(takersSignaturePubKey), witnessHash,
+                        age -> tradeAmount.compareTo(getTradeLimit(maxTradeLimit, currencyCode, null,
+                                getAccountAgeCategory(age), direction, paymentMethod)) <= 0);
+        if (!result) log.warn("Trade amount {} exceeds the trade limit of the taker for offer {}", tradeAmount, offer.getShortId());
+        return result;
     }
 
     private boolean isToleratedSmalleAmount(BigInteger tradeAmount) {
@@ -989,8 +1014,23 @@ public class AccountAgeWitnessService {
     }
 
     // Stores a valid signer chain received in-band from a trade peer, restricted to the signer's pub key.
+    // The dates are not signed, so a chain which dates a signature before the signed account existed is ignored.
     public void addValidSignerChain(Collection<SignedWitness> signerChain, byte[] signerPubKey) {
+        if (signerChain != null && signerChain.size() <= SignedWitnessService.MAX_SIGNER_CHAIN_SIZE &&
+                signerChain.stream().anyMatch(this::isDatedBeforeAccountAgeWitness)) {
+            log.warn("Ignoring received signer chain with a witness dated before its account age witness");
+            return;
+        }
         signedWitnessService.addValidSignerChain(signerChain, signerPubKey);
+    }
+
+    // An arbitrator dates its signature freely. A trader's may predate the account age witness we hold, whose date no
+    // trade peer supplies, only by the clock tolerance, so a signature for an account we do not know is refused as well.
+    private boolean isDatedBeforeAccountAgeWitness(SignedWitness signedWitness) {
+        byte[] hash = signedWitness.getAccountAgeWitnessHash();
+        return !signedWitness.isSignedByArbitrator() && (hash.length != 20 || getWitnessByHash(hash)
+                .map(accountAgeWitness -> signedWitness.getDate() < accountAgeWitness.getDate() - SignedWitnessService.SIGN_DATE_TOLERANCE)
+                .orElse(true));
     }
 
     public boolean isSignWitnessTrade(Trade trade) {

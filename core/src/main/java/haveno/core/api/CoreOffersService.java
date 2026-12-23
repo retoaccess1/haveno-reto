@@ -42,6 +42,7 @@ import haveno.common.handlers.ErrorMessageHandler;
 import haveno.common.handlers.ResultHandler;
 import static haveno.common.util.MathUtils.roundDoubleToLong;
 import static haveno.common.util.MathUtils.scaleUpByPowerOf10;
+import haveno.common.util.Utilities;
 import haveno.core.locale.CurrencyUtil;
 import haveno.core.monetary.CryptoMoney;
 import haveno.core.monetary.Price;
@@ -58,6 +59,7 @@ import haveno.core.offer.OfferRestrictions;
 import haveno.core.offer.OfferUtil;
 import haveno.core.offer.OpenOffer;
 import haveno.core.offer.OpenOfferManager;
+import haveno.core.offer.placeoffer.tasks.ValidateOffer;
 import haveno.core.payment.PaymentAccount;
 import haveno.core.proto.persistable.CorePersistenceProtoResolver;
 import haveno.core.provider.price.PriceFeedService;
@@ -66,12 +68,14 @@ import haveno.core.trade.HavenoUtils;
 import static haveno.core.payment.PaymentAccountUtil.isPaymentAccountValidForNewOffer;
 import haveno.core.user.User;
 import haveno.core.util.PriceUtil;
+import haveno.core.xmr.wallet.Restrictions;
 import static java.lang.String.format;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -165,6 +169,16 @@ public class CoreOffersService {
                         new IllegalStateException(format("offer with id '%s' not found", id)));
     }
 
+    // an edit keeps the id of an offer, so a payload hash names the offer as it was listed
+    Offer getOffer(String id, String payloadHash) {
+        if (payloadHash.isEmpty()) throw new IllegalArgumentException("offer payload hash is required");
+        Offer offer = getOffer(id);
+        if (!payloadHash.equalsIgnoreCase(Utilities.encodeToHex(offer.getOfferPayloadHash()))) {
+            throw new IllegalStateException(format("offer with id '%s' and payload hash '%s' not found", id, payloadHash));
+        }
+        return offer;
+    }
+
     List<OpenOffer> getMyOffers() {
         return openOfferManager.getOpenOffers().stream()
                 .filter(o -> o.getOffer().isMyOffer(keyRing))
@@ -231,7 +245,7 @@ public class CoreOffersService {
         }
 
         // create new offer
-        String upperCaseCurrencyCode = currencyCode.toUpperCase();
+        String upperCaseCurrencyCode = currencyCode.toUpperCase(Locale.ROOT);
         String offerId = createOfferService.getRandomOfferId();
         OfferDirection direction = OfferDirection.valueOf(directionAsString.toUpperCase());
         Price price = priceAsString.isEmpty() ? null : Price.valueOf(upperCaseCurrencyCode, priceStringToLong(priceAsString, upperCaseCurrencyCode));
@@ -292,7 +306,7 @@ public class CoreOffersService {
             }
         }
         if (currencyCode.isEmpty()) throw new IllegalArgumentException("Must provide currency code");
-        String upperCaseCurrencyCode = currencyCode.toUpperCase();
+        String upperCaseCurrencyCode = currencyCode.toUpperCase(Locale.ROOT);
 
         // get price (default to source price)
         Price price = useMarketBasedPrice ? null : priceAsString.isEmpty() ? sourceOffer.isUseMarketBasedPrice() ? null : sourceOffer.getPrice() : Price.parse(upperCaseCurrencyCode, priceAsString);
@@ -336,6 +350,11 @@ public class CoreOffersService {
 
         try {
 
+            // check extra info length, which an edit can change without a new arbitrator signature
+            if (extraInfo.length() > Restrictions.getMaxExtraInfoLength()) {
+                throw new IllegalArgumentException("Extra info is too long. Max length is " + Restrictions.getMaxExtraInfoLength() + " but got " + extraInfo.length());
+            }
+
             // collect offer info
             final OpenOffer openOffer = getMyOffer(offerId); 
             final Offer offer = openOffer.getOffer();
@@ -359,7 +378,7 @@ public class CoreOffersService {
                 }
             }
             if (currencyCode.isEmpty()) throw new IllegalArgumentException("Must provide currency code");
-            String upperCaseCurrencyCode = currencyCode.toUpperCase();
+            String upperCaseCurrencyCode = currencyCode.toUpperCase(Locale.ROOT);
 
             // create edited offer
             Price price = priceAsString.isEmpty() ? null : Price.valueOf(upperCaseCurrencyCode, priceStringToLong(priceAsString, upperCaseCurrencyCode));
@@ -379,6 +398,14 @@ public class CoreOffersService {
                     extraInfo).getOfferPayload();
             Offer editedOffer = getEditedOffer(openOffer, newOfferPayload);
 
+            // check the price terms before the offer is touched, since an offer which is found invalid later is canceled
+            ValidateOffer.validateMarketPriceMargin(editedOffer);
+            if (!OfferRestrictions.hasValidAmounts(editedOffer.getOfferPayload())) throw new IllegalArgumentException("Amounts are out of range or give no volume at the fixed price");
+
+            // check the trigger price before the offer is touched, since a refused edit leaves the offer deactivated
+            long triggerPriceAsLong = PriceUtil.getMarketPriceAsLong(triggerPriceAsString, upperCaseCurrencyCode);
+            if (triggerPriceAsLong != 0 && editedOffer.getOfferPayload().getPrice() != 0) throw new IllegalArgumentException("Cannot set trigger price for fixed price offers.");
+
             // start edit offer
             OpenOffer.State initialState = openOffer.getState();
             openOfferManager.editOpenOfferStart(openOffer, () -> {
@@ -389,7 +416,6 @@ public class CoreOffersService {
                     HavenoUtils.waitFor(WAIT_FOR_EDIT_REMOVAL_MS);
 
                     // publish edited offer
-                    long triggerPriceAsLong = PriceUtil.getMarketPriceAsLong(triggerPriceAsString, upperCaseCurrencyCode);
                     openOfferManager.editOpenOfferPublish(editedOffer, triggerPriceAsLong, initialState, () -> {
                         Offer updatedEditedOffer = openOfferManager.getOpenOffer(offerId).get().getOffer(); // get latest offer
                         resultHandler.accept(updatedEditedOffer);
@@ -466,7 +492,14 @@ public class CoreOffersService {
     }
 
     void deactivateOffer(String offerId, ResultHandler resultHandler, ErrorMessageHandler errorMessageHandler) {
-        openOfferManager.deactivateOpenOffer(getMyOffer(offerId), false, resultHandler, errorMessageHandler);
+        OpenOffer openOffer = getMyOffer(offerId);
+        openOfferManager.deactivateOpenOffer(openOffer, false, () -> {
+
+            // an offer which is still pending, reserved or available was not deactivated and would be posted all the same
+            OpenOffer.State state = openOffer.getState();
+            if (state == OpenOffer.State.PENDING || state == OpenOffer.State.RESERVED || state == OpenOffer.State.AVAILABLE) errorMessageHandler.handleErrorMessage("Cannot deactivate offer " + offerId + " because it was not available");
+            else resultHandler.handleResult();
+        }, errorMessageHandler);
     }
 
     void activateOffer(String offerId, ResultHandler resultHandler, ErrorMessageHandler errorMessageHandler) {
